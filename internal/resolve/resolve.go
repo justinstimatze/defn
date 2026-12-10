@@ -1234,7 +1234,18 @@ func isPackageLevelOrMethod(obj types.Object, pkgScope *types.Scope) bool {
 	return obj.Parent() == pkgScope
 }
 
+// lookupDefID resolves a referenced object to its def ID within the
+// object's OWN home package, pkgPath -- never anywhere else. The old last
+// resort, GetDefinitionByName(name, pkgPath), was a fuzzy lookup (module
+// LIKE '%pkgPath%', then any def with that name, receiver ignored), so a
+// call into a package that isn't indexed -- every standard-library call --
+// bound to an unrelated same-named project def: os.ReadFile became a call
+// to some (FS).ReadFile, strings.Index to a project Index (2026-12-10).
+// Those false edges inflated callers/impact and made transitive test
+// selection pull in unrelated packages' tests. A miss here is now a miss.
 func lookupDefID(db store.Backend, pkgPath string, ident *ast.Ident, obj types.Object, cache pkgIndexCache) int64 {
+	// External test packages (pkg_test) are indexed under pkg's path.
+	pkgPath = strings.TrimSuffix(pkgPath, "_test")
 	// For methods, use receiver-qualified lookup to avoid ambiguity.
 	if fn, ok := obj.(*types.Func); ok {
 		sig := fn.Signature()
@@ -1243,20 +1254,20 @@ func lookupDefID(db store.Backend, pkgPath string, ident *ast.Ident, obj types.O
 			if id := cache.get(db, pkgPath).lookupMethod(ident.Name, recv); id > 0 {
 				return id
 			}
-			d, err := db.GetDefinitionByNameAndReceiver(ident.Name, pkgPath, recv)
-			if err == nil {
+			if d, err := db.GetDefinitionByNameAndReceiver(ident.Name, pkgPath, recv); err == nil {
 				return d.ID
 			}
+			// A method never resolves to a same-named non-method.
+			return 0
 		}
 	}
 	if id := cache.get(db, pkgPath).lookupName(ident.Name); id > 0 {
 		return id
 	}
-	d, err := db.GetDefinitionByName(ident.Name, pkgPath)
-	if err != nil {
-		return 0
+	if d, err := db.GetDefinitionByNameAndReceiver(ident.Name, pkgPath, ""); err == nil && d.Kind != "field" {
+		return d.ID
 	}
-	return d.ID
+	return 0
 }
 
 // lookupFuncDefID resolves fn (a *ast.FuncDecl currently being scanned
@@ -1300,11 +1311,15 @@ func lookupFuncDefID(db store.Backend, pkgPath string, fn *ast.FuncDecl, sourceF
 	if id := cache.get(db, pkgPath).lookupName(fn.Name.Name); id > 0 {
 		return id
 	}
-	d, err := db.GetDefinitionByName(fn.Name.Name, pkgPath)
-	if err != nil {
-		return 0
+	// Exact-module only: the fuzzy GetDefinitionByName fallback could
+	// attribute this function's outgoing refs to a same-named def in an
+	// unrelated package (see lookupDefID).
+	if fn.Recv == nil {
+		if d, err := db.GetDefinitionByNameAndReceiver(fn.Name.Name, pkgPath, ""); err == nil && d.Kind != "field" {
+			return d.ID
+		}
 	}
-	return d.ID
+	return 0
 }
 
 // receiverName extracts a short receiver name from a types.Type.

@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/justinstimatze/defn/internal/ingest"
@@ -89,5 +90,66 @@ func useQueue(q *Queue[string]) int { return q.Len() }
 	}
 	if hasCaller(queueCallers, "useStack") {
 		t.Errorf("useStack is WRONGLY recorded as a caller of (*Queue).Len (receiver collision): %v", namesOf(queueCallers))
+	}
+}
+
+// TestResolve_StdlibCallNeverLinksToSameNamedProjectDef is the regression
+// for false edges from standard-library calls (2026-12-10): lookupDefID's
+// last resort was GetDefinitionByName(name, pkgPath), which -- when the
+// package (e.g. "os", "strings") isn't in the index -- falls through to a
+// LIKE '%os%' module match and then to ANY def with that name, so
+// `os.ReadFile(p)` was recorded as calling a project method
+// `(FS).ReadFile` and `strings.Index` as calling a project `Index`. Those
+// edges polluted impact/callers and made transitive test selection pull
+// in unrelated packages' tests.
+func TestResolve_StdlibCallNeverLinksToSameNamedProjectDef(t *testing.T) {
+	dir := writeModule(t, map[string]string{
+		"fsx/fsx.go": `package fsx
+
+type FS struct{}
+
+func (FS) ReadFile(name string) ([]byte, error) { return nil, nil }
+
+func Index(s, sub string) int { return 0 }
+`,
+		"app/app.go": `package app
+
+import (
+	"os"
+	"strings"
+)
+
+func Load(p string) int {
+	b, _ := os.ReadFile(p)
+	return strings.Index(string(b), "x")
+}
+`,
+	})
+	for _, perFile := range []bool{false, true} {
+		db := testDB(t)
+		if err := ingest.Ingest(db, dir); err != nil {
+			t.Fatalf("ingest: %v", err)
+		}
+		if perFile {
+			if err := ResolveFile(db, dir, filepath.Join(dir, "app", "app.go")); err != nil {
+				t.Fatalf("ResolveFile: %v", err)
+			}
+		} else if err := Resolve(db, dir); err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		readFile, err := db.GetDefinitionByNameAndReceiver("ReadFile", "example.com/refsbug/fsx", "FS")
+		if err != nil {
+			t.Fatalf("lookup (FS).ReadFile: %v", err)
+		}
+		index, err := db.GetDefinitionByNameAndReceiver("Index", "example.com/refsbug/fsx", "")
+		if err != nil {
+			t.Fatalf("lookup fsx.Index: %v", err)
+		}
+		for _, target := range []*store.Definition{readFile, index} {
+			callers, _ := db.GetCallers(target.ID)
+			if hasCaller(callers, "Load") {
+				t.Errorf("perFile=%v: %s WRONGLY has caller Load (Load calls the stdlib os.ReadFile / strings.Index)", perFile, target.Name)
+			}
+		}
 	}
 }
