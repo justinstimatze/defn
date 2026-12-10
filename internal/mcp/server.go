@@ -64,7 +64,14 @@ const searchPreviewCount = 3
 // read is cheaper than paying 5×3 preview cost on every search.
 const searchPreviewLines = 2
 
-const Version = "0.26.90"
+// Version is the running build's version: the module version Go
+// embedded at build time ("v0.26.97" from `go install ...@v0.26.97`,
+// minus the leading v), else fallbackVersion for local/dev builds where
+// build info carries only "(devel)". It used to be a hand-bumped const
+// that releases v0.26.91-v0.26.97 all forgot to bump, so every one of
+// them reported 0.26.90 -- which misled a real user (stope, 2026-12-10)
+// into thinking their upgrade hadn't taken.
+var Version = buildVersion()
 
 var (
 	buildTimeout = envDuration("DEFN_BUILD_TIMEOUT", 30*time.Second)
@@ -14005,3 +14012,23 @@ func (s *server) watcherSync(changed []string, structural bool) error {
 	s.lastResolved.Store(time.Now().UnixNano())
 	return nil
 }
+
+// buildVersion reads the main module's version from the binary's embedded
+// build info, falling back to fallbackVersion when it's absent or a
+// development placeholder.
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return fallbackVersion
+	}
+	v := info.Main.Version
+	if v == "" || v == "(devel)" {
+		return fallbackVersion
+	}
+	return strings.TrimPrefix(v, "v")
+}
+
+// fallbackVersion is reported when the binary carries no module version
+// (a `go build` inside the repo, or a test binary). Bump it at release
+// time if you like, but installs from a tag never depend on it.
+const fallbackVersion = "0.26.97"

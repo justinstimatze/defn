@@ -151,9 +151,31 @@ func OpenSQLite(path string) (*SQLiteDB, error) {
 
 	// #363: rebuild definitions' UNIQUE constraint for DBs predating
 	// 7d66258 (fresh DBs already have it from CREATE TABLE above).
+	//
+	// The rebuild copies the whole definitions table and re-applies the
+	// schema, so on a large DB it takes minutes -- and it runs before
+	// `defn serve` can answer the MCP client at all. On stope's 244 MB
+	// DB (last written by v0.26.31) under load ~48, the first start
+	// after an upgrade blew Claude Code's 30s connect timeout with no
+	// visible cause; the second start was instant. Say what's happening
+	// so a timed-out client can be explained and simply reconnected.
+	migrateStart := time.Now()
+	needsRebuild := false
+	if ok, cerr := definitionsUniqueConstraintHasSourceFile(context.Background(), db); cerr == nil && !ok {
+		needsRebuild = true
+		size := "unknown size"
+		if info, serr := os.Stat(path); serr == nil {
+			size = fmt.Sprintf("%d MB", info.Size()>>20)
+		}
+		fmt.Fprintf(os.Stderr, "defn: one-time schema migration of %s (%s): rebuilding the definitions table -- "+
+			"this can take minutes on a large DB, and an MCP client may time out meanwhile; reconnect once it finishes\n", path, size)
+	}
 	if err := migrateDefinitionsSourceFileUniqueConstraint(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: migrate definitions unique constraint: %w", err)
+	}
+	if needsRebuild {
+		fmt.Fprintf(os.Stderr, "defn: schema migration done in %s\n", time.Since(migrateStart).Round(time.Second))
 	}
 
 	// Backfill FTS if this is an existing DB predating the FTS5 addition
