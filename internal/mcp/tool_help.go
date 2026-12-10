@@ -93,7 +93,7 @@ var opHelp = map[string]string{
 	"file-defs":            `pass file:"path" — list every definition in a file with kind + line range, no bodies; lighter than read-file when you just need the shape of a file, not its source`,
 	"find":                 `pass file — locate a file's definitions/module context (lighter probe than read-file when you just need to confirm the file is indexed)`,
 	"help":                 `pass topic:"<op>" for the full usage of that op (required fields, gotchas, safety semantics) — this text. No topic: lists every valid topic.`,
-	"impact":               `blast radius of a known def — pass format:"json" for structured output; callers, transitives, test coverage in one call`,
+	"impact":               `blast radius of a known def — pass format:"json" for structured output; callers, transitives, test coverage in one call. format:"callsites" lists every use site (file:line, enclosing def, source line) grouped by package, uncapped — the graph-scoped replacement for grepping a name across .go files`,
 	"insert":               `pass name (existing def to anchor after) + after + body — insert a new definition immediately after an existing one`,
 	"insert-header":        `pass file + body — prepends body before any existing content in the file (e.g. a license header)`,
 	"insert-precondition":  `insert an if-block at function entry — byte-exact PUTGET; pass name+condition+ret`,

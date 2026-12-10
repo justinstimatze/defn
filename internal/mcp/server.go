@@ -1919,6 +1919,9 @@ func (s *server) handleImpact(_ context.Context, _ *sdkmcp.CallToolRequest, args
 	if args.Format == "json" {
 		return s.impactJSON(impact)
 	}
+	if args.Format == "callsites" {
+		return textResult(s.impactCallSites(impact)), nil, nil
+	}
 
 	// Formatted markdown response.
 	var sb strings.Builder
@@ -14097,4 +14100,101 @@ func (s *server) untrackedGoFiles(paths []string) ([]string, error) {
 		out = kept
 	}
 	return out, nil
+}
+
+// containsWord reports whether s contains word bounded by non-identifier
+// characters (so "Get" matches "x.Get(" but not "GetAll" or "doGet").
+func containsWord(s, word string) bool {
+	if word == "" {
+		return false
+	}
+	isIdent := func(r byte) bool {
+		return r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= 0x80
+	}
+	for i := 0; ; {
+		j := strings.Index(s[i:], word)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(word)
+		if (start == 0 || !isIdent(s[start-1])) && (end == len(s) || !isIdent(s[end])) {
+			return true
+		}
+		i = start + 1
+	}
+}
+
+// impactCallSites renders every reference site of impact.Definition
+// inside its direct callers -- file:line, the enclosing def, and the
+// source line itself -- grouped by package directory and uncapped.
+// It's the grep-shaped answer ("show me every place this is used")
+// that stope's sessions otherwise got from a Bash grep sweep over .go
+// files (~70% of its Explore sweeps, 2026-12-10), but scoped by the
+// resolved reference graph rather than by text, so a same-named
+// identifier in an unrelated function never shows up. The refs table
+// stores no positions, so sites are located by a word-boundary scan of
+// each caller's stored body; comment-only lines are skipped.
+func (s *server) impactCallSites(impact *store.Impact) string {
+	name := impact.Definition.Name
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("## call sites of %s%s (%d direct callers)\n", formatReceiver(impact.Definition.Receiver), name, len(impact.DirectCallers)))
+	type site struct {
+		file, enclosing, text string
+		line                  int
+	}
+	byDir := map[string][]site{}
+	var dirs []string
+	for _, c := range impact.DirectCallers {
+		body := c.Body
+		if body == "" {
+			if full, err := s.backend.GetDefinition(c.ID); err == nil {
+				body = full.Body
+			}
+		}
+		lines := strings.Split(body, "\n")
+		// Body carries the doc comment; StartLine is the declaration's
+		// own first line, so the leading doc lines are the excess.
+		docLines := 0
+		if c.StartLine > 0 && c.EndLine >= c.StartLine {
+			if extra := len(lines) - (c.EndLine - c.StartLine + 1); extra > 0 {
+				docLines = extra
+			}
+		}
+		enclosing := formatReceiver(c.Receiver) + c.Name
+		for i := docLines; i < len(lines); i++ {
+			trimmed := strings.TrimSpace(lines[i])
+			if strings.HasPrefix(trimmed, "//") || !containsWord(lines[i], name) {
+				continue
+			}
+			dir := filepath.Dir(c.SourceFile)
+			if _, ok := byDir[dir]; !ok {
+				dirs = append(dirs, dir)
+			}
+			line := 0
+			if c.StartLine > 0 {
+				line = c.StartLine + i - docLines
+			}
+			byDir[dir] = append(byDir[dir], site{file: c.SourceFile, enclosing: enclosing, text: trimmed, line: line})
+		}
+	}
+	sort.Strings(dirs)
+	total := 0
+	for _, dir := range dirs {
+		sites := byDir[dir]
+		sort.SliceStable(sites, func(a, b int) bool {
+			if sites[a].file != sites[b].file {
+				return sites[a].file < sites[b].file
+			}
+			return sites[a].line < sites[b].line
+		})
+		sb.WriteString(fmt.Sprintf("\n%s/ (%d)\n", dir, len(sites)))
+		for _, st := range sites {
+			sb.WriteString(fmt.Sprintf("  %s:%d  %s  | %s\n", st.file, st.line, st.enclosing, st.text))
+		}
+		total += len(sites)
+	}
+	if total == 0 {
+		sb.WriteString("\n(no textual reference sites found in the callers' bodies)\n")
+	}
+	return sb.String()
 }

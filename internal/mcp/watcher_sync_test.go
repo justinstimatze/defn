@@ -184,3 +184,40 @@ func TestReconcileUntrackedFiles_IndexesFilesCreatedWhileNotWatching(t *testing.
 		t.Errorf("after reconcile nothing should be untracked, got %v", left)
 	}
 }
+
+// TestImpactCallSites_ListsEverySiteWithFileLineAndEnclosingDef: the
+// format:"callsites" view must give each reference site's real file
+// line (doc comments in the caller's stored body must not shift it),
+// the enclosing def, and the source text -- and skip comment lines and
+// mere substrings of other identifiers.
+func TestImpactCallSites_ListsEverySiteWithFileLineAndEnclosingDef(t *testing.T) {
+	s, projDir := setupWatcherProject(t)
+	cGo := writeWatcherFile(t, projDir, "b/c.go", "package b\n\nimport \"proj/a\"\n\n// Twice calls a.Foo twice.\n// a.Foo is mentioned here too.\nfunc Twice() int {\n\tx := a.Foo()\n\t// a.Foo() in a comment\n\treturn x + a.Foo()\n}\n")
+	if err := s.watcherSync([]string{cGo}, false); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.backend.GetDefinitionByName("Foo", "proj/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	impact, err := s.backend.GetImpact(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := s.impactCallSites(impact)
+	for _, want := range []string{
+		"b/c.go:8  Twice  | x := a.Foo()",
+		"b/c.go:10  Twice  | return x + a.Foo()",
+		"b/b.go:7  Use  | return a.Foo() + 1",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "in a comment") || strings.Contains(out, "mentioned here") {
+		t.Errorf("comment lines listed as call sites:\n%s", out)
+	}
+	if !containsWord("x.Get(1)", "Get") || containsWord("GetAll()", "Get") || containsWord("doGet()", "Get") {
+		t.Error("containsWord word-boundary check is wrong")
+	}
+}
