@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -145,13 +146,11 @@ func discoverNestedModuleDirs(rootDir string) ([]string, error) {
 		if !d.IsDir() {
 			return nil
 		}
-		name := d.Name()
-		if name == ".defn" || name == ".git" || name == "vendor" ||
-			name == "node_modules" || name == "testdata" {
-			return filepath.SkipDir
-		}
 		if path == rootDir {
 			return nil
+		}
+		if SkipDirName(d.Name()) {
+			return filepath.SkipDir
 		}
 		if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
 			nested = append(nested, path)
@@ -162,7 +161,14 @@ func discoverNestedModuleDirs(rootDir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return nested, nil
+	ignored := GitIgnored(rootDir, nested)
+	kept := nested[:0]
+	for _, nd := range nested {
+		if !ignored[nd] {
+			kept = append(kept, nd)
+		}
+	}
+	return kept, nil
 }
 
 // TakeSourceSnapshot returns the parse-time bytes of every file loaded
@@ -202,3 +208,46 @@ var sourceSnapshot = map[string][]byte{}
 // sourceSnapshotMu guards sourceSnapshot; go/packages parses files
 // concurrently.
 var sourceSnapshotMu sync.Mutex
+
+// GitIgnored returns the subset of paths (absolute, under root) that
+// root's git repository ignores. Not a git repo, git missing, or any
+// other failure means nothing is reported ignored -- callers then index
+// exactly what they would have without this check.
+//
+// Used to keep gitignored nested modules out of the index: a cloned
+// third-party repo used as a test/bench corpus (defn's own
+// bench/retrieval/corpus/repos/caddy) has its own go.mod, so nested-
+// module discovery picked it up, and its defs then outranked the
+// project's own in context/impact results and ambiguous-name tiebreaks.
+func GitIgnored(root string, paths []string) map[string]bool {
+	ignored := map[string]bool{}
+	if len(paths) == 0 {
+		return ignored
+	}
+	cmd := exec.Command("git", "-C", root, "check-ignore", "--stdin", "-z")
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	out, _ := cmd.Output() // exit 1 just means none ignored
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" {
+			ignored[p] = true
+		}
+	}
+	return ignored
+}
+
+// SkipDirName reports whether a directory with this base name is outside
+// what defn indexes. It mirrors the go command's own "./..." rule --
+// names starting with "." or "_" and testdata are never part of a
+// package pattern -- plus vendor and node_modules. Every walk that
+// decides what defn indexes or watches should agree on this; they used
+// to each carry a hand-copied list (.defn, .git, vendor, node_modules,
+// testdata) that let other dot-dirs through, so a git worktree under
+// .claude/worktrees/ (where Claude Code's worktree-isolated subagents
+// work) was discovered as a nested module and indexed as a second copy
+// of the whole repo.
+func SkipDirName(name string) bool {
+	if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+		return true
+	}
+	return name == "testdata" || name == "vendor" || name == "node_modules"
+}

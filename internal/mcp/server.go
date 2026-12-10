@@ -3611,8 +3611,7 @@ func (s *server) watchFiles(ctx context.Context) {
 			}
 			isModFile := false
 			if info.IsDir() {
-				base := filepath.Base(path)
-				if base == ".defn" || base == ".defn-server" || base == ".git" || base == "vendor" || base == "node_modules" {
+				if path != s.projectDir && goload.SkipDirName(filepath.Base(path)) {
 					return filepath.SkipDir
 				}
 			} else if base := filepath.Base(path); base == "go.mod" || base == "go.work" {
@@ -11603,9 +11602,7 @@ func alreadyFreshlyIngested(db store.Backend, projectDir string) bool {
 			return nil
 		}
 		if d.IsDir() {
-			name := d.Name()
-			if name == ".defn" || name == ".git" || name == "vendor" ||
-				name == "node_modules" || name == "testdata" {
+			if path != projectDir && goload.SkipDirName(d.Name()) {
 				return filepath.SkipDir
 			}
 			if path != projectDir {
@@ -13978,6 +13975,18 @@ func (s *server) watcherSync(changed []string, structural bool) error {
 			continue
 		}
 		newFiles = append(newFiles, abs)
+	}
+	// A new file under a gitignored path (a cloned corpus, build output)
+	// isn't part of the project -- full ingest never loads it either.
+	if len(newFiles) > 0 {
+		ignored := goload.GitIgnored(s.projectDir, newFiles)
+		kept := newFiles[:0]
+		for _, f := range newFiles {
+			if !ignored[f] {
+				kept = append(kept, f)
+			}
+		}
+		newFiles = kept
 	}
 	if len(newFiles) > watcherFullSyncThreshold {
 		return s.ingestAndResolve()

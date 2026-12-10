@@ -1,6 +1,10 @@
 package goload
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,4 +82,39 @@ func pkgIDs(ps []*packages.Package) []string {
 		out[i] = p.ID
 	}
 	return out
+}
+
+func TestDiscoverNestedModuleDirs_SkipsWorktreesUnderscoreAndGitignored(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	root := t.TempDir()
+	write := func(rel, src string) {
+		t.Helper()
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module root\n\ngo 1.26\n")
+	write("server/go.mod", "module root/server\n\ngo 1.26\n")
+	write(".claude/worktrees/agent-1/go.mod", "module root\n\ngo 1.26\n")
+	write("_scratch/go.mod", "module scratch\n\ngo 1.26\n")
+	write("corpus/repos/caddy/go.mod", "module github.com/caddyserver/caddy/v2\n\ngo 1.26\n")
+	write(".gitignore", "corpus/repos/\n")
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+
+	got, err := discoverNestedModuleDirs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(root, "server")}
+	if !slices.Equal(got, want) {
+		t.Errorf("nested modules = %v, want only %v (worktree, _-prefixed, and gitignored clone must be skipped)", got, want)
+	}
 }

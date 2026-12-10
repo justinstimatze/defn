@@ -1468,9 +1468,7 @@ func walkGoFiles(projectDir string, since int64) (all []string, stale []string) 
 			return nil
 		}
 		if d.IsDir() {
-			name := d.Name()
-			if name == ".defn" || name == ".git" || name == "vendor" ||
-				name == "node_modules" || name == "testdata" {
+			if path != projectDir && goload.SkipDirName(d.Name()) {
 				return filepath.SkipDir
 			}
 			// #239 followup: a subdirectory with its own go.mod is a
