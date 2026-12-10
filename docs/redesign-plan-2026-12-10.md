@@ -124,6 +124,20 @@ winze's notes), and index-equals-files correctness (4.6's oracle
 protects winze directly). The MCP decision rule in section 0 does not
 govern this track.
 
+**winze's agents should use gopls MCP (measured 2026-12-10).** winze has
+two Go-code users. Its runtime code uses defn's `db/` library (above).
+The agents that read and edit its memory corpus are the other, and
+their core questions are "what cites entity X" and "rename entity X
+everywhere": exactly what gopls answers. Cold on the live corpus (95
+files, 1.3 MB, 689 entities; earlier "24 MB" figure was wrong):
+initialize 2.3 s, references to `TetlockCalibrationFraming` 2.6 s (23
+real references across 12 files vs 69 `grep -w` hits), rename preview
+0.7 s as an exact diff, diagnostics 1.6 s, peak RSS ~0.7 GB. Caveat:
+gopls renames the symbol only; winze's derived names that embed an
+entity name (`TripCycle60...ToTetlockCalibrationFraming`) need winze's
+own follow-up if they must stay in sync. Recommendation: `claude mcp
+add gopls -- gopls mcp` for winze sessions; keep `db/` for the runtime.
+
 ## 1. Why a redesign (the evidence, briefly)
 
 A year of use, measured the same day this was written:
