@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/justinstimatze/defn/internal/store"
 )
 
 // TestWriteMCPConfigForProject_DefaultNoLLMOpsFlag confirms the
@@ -274,5 +277,46 @@ func TestDefnClaudeMDSection_AdvertisesReadFile(t *testing.T) {
 	}
 	if !strings.Contains(section, "Read a whole file") {
 		t.Errorf("expected an explicit read-file bullet in the CLAUDE.md section, got:\n%s", section)
+	}
+}
+
+// TestPreviouslyIngested_GatesReingestConfigWrites: a fresh DB counts as
+// a first ingest (project setup allowed); once an ingest has completed,
+// re-ingests and syncs must leave CLAUDE.md/.mcp.json/hooks alone.
+func TestPreviouslyIngested_GatesReingestConfigWrites(t *testing.T) {
+	db, err := store.OpenBackend(filepath.Join(t.TempDir(), ".defn"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if previouslyIngested(db) {
+		t.Fatal("fresh DB reported as previously ingested")
+	}
+	if err := db.SetMeta("last_ingest", "1765000000"); err != nil {
+		t.Fatal(err)
+	}
+	if !previouslyIngested(db) {
+		t.Error("DB with last_ingest set should count as previously ingested")
+	}
+}
+
+// TestWriteCLAUDEMDSection_CurrentSectionIsNotRewritten: re-running setup
+// against a CLAUDE.md whose defn section is already current must not
+// rewrite (and re-stamp) the tracked file.
+func TestWriteCLAUDEMDSection_CurrentSectionIsNotRewritten(t *testing.T) {
+	dir := t.TempDir()
+	writeCLAUDEMDSection(dir)
+	p := filepath.Join(dir, "CLAUDE.md")
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(p, past, past); err != nil {
+		t.Fatal(err)
+	}
+	writeCLAUDEMDSection(dir)
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Errorf("CLAUDE.md was rewritten although its defn section was already current")
 	}
 }

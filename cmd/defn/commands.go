@@ -251,6 +251,19 @@ func cmdIngest(modulePath string, reindex bool) {
 	}
 	defer db.Close()
 
+	// Project config (CLAUDE.md, .mcp.json, hooks, ...) is written only
+	// by the FIRST ingest of a project -- #168's adopter who reaches for
+	// `ingest` instead of `init` still gets it. A re-ingest or `sync` of
+	// an already-indexed project used to rewrite them every time: stope's
+	// maintainer re-ran `defn ingest .` to rebuild a stale index and got a
+	// 33-line instructions section appended to their tracked CLAUDE.md
+	// (deliberately absent; they reverted it) plus rewritten .mcp.json and
+	// .claude/settings.local.json (2026-12-10). `defn init` still always
+	// (re)writes them.
+	if previouslyIngested(db) {
+		reindex = true
+	}
+
 	// Fast path: when only a small number of files have changed and no
 	// files were added/deleted, skip packages.Load (~3 min, 1.1 GB peak
 	// on medium projects) and update just the changed files via
@@ -2412,4 +2425,12 @@ func legacyDoltSize(dbPath string) (string, int64) {
 		return nil
 	})
 	return legacy, total
+}
+
+// previouslyIngested reports whether db has completed an ingest before --
+// the line between "first ingest, set the project up" and "re-ingest,
+// leave the project's files alone" (see cmdIngest).
+func previouslyIngested(db store.Backend) bool {
+	prev, err := db.GetMeta("last_ingest")
+	return err == nil && prev != ""
 }

@@ -69,7 +69,10 @@ func writeCLAUDEMDSection(modulePath string) {
 	defnSection := defnClaudeMDSection()
 	existing, err := os.ReadFile(claudeMDPath)
 	if err != nil {
-		os.WriteFile(claudeMDPath, []byte(defnSection), 0644)
+		if werr := os.WriteFile(claudeMDPath, []byte(defnSection), 0644); werr != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not write %s: %v\n", claudeMDPath, werr)
+			return
+		}
 		fmt.Fprintf(os.Stderr, "wrote %s\n", claudeMDPath)
 		return
 	}
@@ -84,7 +87,10 @@ func writeCLAUDEMDSection(modulePath string) {
 		} else if strings.HasSuffix(content, "\n") {
 			sep = "\n"
 		}
-		os.WriteFile(claudeMDPath, []byte(content+sep+defnSection), 0644)
+		if werr := os.WriteFile(claudeMDPath, []byte(content+sep+defnSection), 0644); werr != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not write %s: %v\n", claudeMDPath, werr)
+			return
+		}
 		fmt.Fprintf(os.Stderr, "appended defn section to %s\n", claudeMDPath)
 		return
 	}
@@ -94,8 +100,20 @@ func writeCLAUDEMDSection(modulePath string) {
 		return
 	}
 	after := content[bi+ei+len(endMarker):]
-	content = content[:bi] + defnSection + after
-	os.WriteFile(claudeMDPath, []byte(content), 0644)
+	// defnSection carries its own trailing newline after the end marker;
+	// without dropping the existing one, every update grew the file by a
+	// blank line and never compared equal to what was already there.
+	if strings.HasSuffix(defnSection, "\n") {
+		after = strings.TrimPrefix(after, "\n")
+	}
+	updated := content[:bi] + defnSection + after
+	if updated == content {
+		return // already current -- don't rewrite (and re-stamp) a tracked file for nothing
+	}
+	if werr := os.WriteFile(claudeMDPath, []byte(updated), 0644); werr != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not write %s: %v\n", claudeMDPath, werr)
+		return
+	}
 	fmt.Fprintf(os.Stderr, "updated defn section in %s\n", claudeMDPath)
 }
 
