@@ -257,7 +257,7 @@ three or four typed, described params:
 | `go_refs(name)` | Callers and use sites (file:line, enclosing func, source line), dispatch-aware, grouped by package, uncapped. The `impact format:"callsites"` shipped 2026-12-10 is the seed. | `impact`, `traverse`, `search` for symbols, `grep -rn 'Foo('` |
 | `go_tests(name \| changed:true, run?)` | Which tests cover X; optionally run exactly those | `test`, `test-coverage`, `untested` |
 | `go_rename(old, new)` | Graph-exact rename across packages, builds before returning | `rename`, `rename-param` |
-| `go_move(name, to_pkg)` | Move a def and fix every import site | `move` |
+| `go_move(name, to_pkg)` | Move a def and fix every import site (today's `move` does NOT rewrite call sites; since 2026-12-10 it refuses a def with callers outside the target, so this needs building) | `move` |
 | `go_apply(ops)` (keep if Phase 3 shows use) | Atomic multi-def change, one build | `apply` |
 
 Reading, searching text, and ordinary edits are left to native Read,

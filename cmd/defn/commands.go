@@ -168,7 +168,7 @@ Use your normal tools (Read, Grep, Edit) for Go code; for references, rename and
 
 - **Which tests to run.** After you edit a ` + "`.go`" + ` file, a hook may add a note naming the tests that reach your change, as ready-to-run ` + "`go test ./pkg -run '^(TestA|TestB)$'`" + ` lines, plus any callers that reach it only through an interface. It is silent when there is nothing to add. Run ` + "`defn tests`" + ` (all changes vs HEAD) or ` + "`defn tests --for Name`" + ` any time.
 - **Blast radius.** ` + "`defn impact Name`" + ` (or the ` + "`code`" + ` MCP tool's ` + "`impact`" + ` op) lists direct, interface-dispatch and transitive callers and the tests that cover them.
-- **Cross-package moves and atomic multi-def edits.** The ` + "`code`" + ` tool's ` + "`move`" + ` and ` + "`apply`" + ` ops fix every import site and build once.
+- **Atomic multi-def edits.** The ` + "`code`" + ` tool's ` + "`apply`" + ` op commits several changes as one transaction with one build, or none of them.
 
 The index follows your edits on its own; no sync step is needed.
 <!-- defn:end -->
@@ -250,7 +250,11 @@ func cmdIngest(modulePath string, reindex bool) {
 	// files were added/deleted, skip packages.Load (~3 min, 1.1 GB peak
 	// on medium projects) and update just the changed files via
 	// ingest.IngestFile + resolve.ResolveFile (~10 ms per file).
-	if tryIncrementalIngest(db, modulePath, dbPath) {
+	staleRules := previouslyIngested(db) && !resolve.CurrentGeneration(db)
+	if staleRules {
+		fmt.Fprintf(os.Stderr, "defn: reference rules changed since this index was built (now %s); doing a one-time full re-resolve\n", resolve.Generation)
+	}
+	if !staleRules && tryIncrementalIngest(db, modulePath, dbPath) {
 		// Config writes still fire in the incremental path so
 		// first-time users of `defn ingest` on an unconfigured project
 		// still get CLAUDE.md + .mcp.json. Cheap: idempotent no-ops

@@ -99,7 +99,7 @@ var opHelp = map[string]string{
 	"insert-precondition":  `insert an if-block at function entry — byte-exact PUTGET; pass name+condition+ret`,
 	"literals":             `pass name:"<Type>" or file:"path" — query composite-literal field values across the codebase (AST-aware, so unrelated string occurrences don't match); see also op:"retarget-field-value" to rewrite them`,
 	"methods":              `pass name:"<Type>" — list every method on a type or interface, including ones satisfying it structurally`,
-	"move":                 `pass name + module — move a definition to a different package/module, updating every import site that referenced it`,
+	"move":                 `pass name + module — move a definition to a different package/module. Does NOT rewrite call sites: refused when the def is used outside the target package`,
 	"outline":              `compact projection of a def — sig + doc + caller/callee summary, no body; use when body isn't needed`,
 	"overview":             `project-wide shape when called with no args — one line per module with def counts + first exported names; pass file:"pkg-path" or file:"pkg-path/file.go" to drill in; the right first-touch when you don't know which def matters yet`,
 	"patch":                `low-level def-body replace primitive resolved via name/receiver/module/file (not old_name/new_name like rename) -- prefer edit/rename/replace-hunk for the common cases; patch backs apply's internal rename handling for the composite case`,

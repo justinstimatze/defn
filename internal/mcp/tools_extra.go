@@ -90,6 +90,27 @@ func (s *server) handleMove(_ context.Context, _ *sdkmcp.CallToolRequest, args m
 		return errResult(fmt.Errorf("target module %q not found", args.ToModule))
 	}
 
+	// move relocates the declaration only; it does not rewrite call sites
+	// in other packages to import the new location. With such callers the
+	// move either breaks the build or -- when the old declaration
+	// survives on disk -- commits an index that disagrees with the files
+	// (found by the index-equals-files oracle, 2026-12-10). Refuse up
+	// front and name the callers instead.
+	if callers, cErr := s.backend.GetCallers(d.ID); cErr == nil {
+		var outside []string
+		for _, c := range callers {
+			if c.ModuleID != targetMod.ID {
+				outside = append(outside, fmt.Sprintf("%s (%s:%d)", c.Name, c.SourceFile, c.StartLine))
+			}
+		}
+		if len(outside) > 0 {
+			if len(outside) > 8 {
+				outside = append(outside[:8], fmt.Sprintf("+%d more", len(outside)-8))
+			}
+			return errResult(fmt.Errorf("move does not rewrite call sites, and %s is used outside %s: %s. Move it with gopls or by hand, then let defn re-index", d.Name, targetMod.Path, strings.Join(outside, ", ")))
+		}
+	}
+
 	// emitModule places a def under its SourceFile's directory prefix
 	// when one is present -- left unchanged, the moved def keeps
 	// pointing at its OLD package's file even after ModuleID changes, so

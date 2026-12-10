@@ -260,7 +260,10 @@ func TestHandleMove_MethodAcrossPackagesRollsBackNotJustFileWrite(t *testing.T) 
 		Module:   "other",
 	})
 	text := resultText(t, result)
-	if !strings.Contains(text, "rolled back") {
+	// Refused up front (Double has a caller outside the target package,
+	// and move doesn't rewrite call sites) or rolled back by the build:
+	// either way nothing may change.
+	if !strings.Contains(text, "rolled back") && !strings.Contains(text, "does not rewrite call sites") {
 		t.Fatalf("expected move to be refused/rolled back, got: %s", text)
 	}
 

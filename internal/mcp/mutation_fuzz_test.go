@@ -320,6 +320,18 @@ func runMutationSequence(t *testing.T, synth *fuzzgen.SyntheticModule, seed uint
 
 		if !failed && !brokenByForce {
 			assertBuildStillPasses(t, projDir)
+			// Index-equals-files oracle (redesign plan 4.6). On its first
+			// run it found three drift classes the build check can't see
+			// (type rename left fields keyed to the old name; method
+			// delete left stale implements edges; move of a type with
+			// outside callers committed while its old decl survived on
+			// disk). DEFN_INDEX_ORACLE=0 skips it.
+			if os.Getenv("DEFN_INDEX_ORACLE") == "0" {
+				continue
+			}
+			if drift := indexDrift(t, db, projDir, 8); len(drift) > 0 {
+				t.Errorf("step %d (%s) left the index out of step with the files:\n  %s", i, label, strings.Join(drift, "\n  "))
+			}
 		}
 	}
 

@@ -153,3 +153,26 @@ func Load(p string) int {
 		}
 	}
 }
+
+func TestResolve_StampsGeneration(t *testing.T) {
+	dir := writeModule(t, map[string]string{"a/a.go": "package a\n\nfunc A() {}\n"})
+	db := testDB(t)
+	if CurrentGeneration(db) {
+		t.Fatal("an unresolved DB must not report the current generation")
+	}
+	if err := ingest.Ingest(db, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := Resolve(db, dir); err != nil {
+		t.Fatal(err)
+	}
+	if !CurrentGeneration(db) {
+		t.Fatal("a full Resolve must stamp the current generation")
+	}
+	if err := db.SetMeta(generationMeta, "older"); err != nil {
+		t.Fatal(err)
+	}
+	if CurrentGeneration(db) {
+		t.Fatal("an older stamp must report stale")
+	}
+}

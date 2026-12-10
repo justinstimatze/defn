@@ -25,14 +25,20 @@ import (
 // Resolve analyzes all loaded packages and populates the references table.
 // Includes test packages so test→definition references are captured.
 func Resolve(db store.Backend, modulePath string) error {
-	return resolve(db, nil, modulePath, "")
+	if err := resolve(db, nil, modulePath, ""); err != nil {
+		return err
+	}
+	return db.SetMeta(generationMeta, Generation)
 }
 
 // ResolvePackages is like Resolve but accepts pre-loaded packages.
 // Use with goload.LoadAll to share one packages.Load between ingest
 // and resolve, saving ~1-2 GB of memory.
 func ResolvePackages(db store.Backend, pkgs []*packages.Package, projectDir string) error {
-	return resolve(db, pkgs, projectDir, "")
+	if err := resolve(db, pkgs, projectDir, ""); err != nil {
+		return err
+	}
+	return db.SetMeta(generationMeta, Generation)
 }
 
 // ResolveModule is like Resolve but only updates references for definitions
@@ -1380,3 +1386,23 @@ func lookupFieldDefID(db store.Backend, pkgPath, fieldName, owner string, cache 
 	}
 	return d.ID
 }
+
+// CurrentGeneration reports whether db was last fully resolved under the
+// current Generation. An index from before the stamp existed reports
+// false, and gets one full re-resolve.
+func CurrentGeneration(db store.Backend) bool {
+	g, err := db.GetMeta(generationMeta)
+	return err == nil && g == Generation
+}
+
+// Generation names the current reference-resolution rules. Bump it
+// whenever a fix changes which edges a full resolve records, so indexes
+// built under the old rules are re-resolved once instead of keeping
+// wrong edges forever: every full Resolve stamps it into the DB's meta,
+// and serve startup and `defn ingest` take the full path when the
+// stamp differs. 2026-12-10: references never bind outside their own
+// package (standard-library calls were recorded as calls to same-named
+// project defs).
+const Generation = "2026-12-10-exact-module"
+
+const generationMeta = "resolver_generation"

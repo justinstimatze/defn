@@ -5775,6 +5775,14 @@ func (s *server) handleApply(_ context.Context, _ *sdkmcp.CallToolRequest, args 
 				siblings, sErr := tx.GetModuleDefinitions(d.ModuleID)
 				if sErr == nil {
 					for _, m := range siblings {
+						// Fields are keyed by the bare type name too (see
+						// handleRename's identical case).
+						if m.Kind == "field" && m.Receiver == oldBareName {
+							if err := tx.UpdateDefinitionReceiver(m.ID, op.NewName, m.Body, m.Signature); err != nil {
+								errors = append(errors, fmt.Sprintf("rename %s: update field %s.%s: %v", op.Name, oldBareName, m.Name, err))
+							}
+							continue
+						}
 						if m.Kind != "method" || m.ID == d.ID {
 							continue
 						}
@@ -6631,6 +6639,9 @@ func (s *server) handleDelete(_ context.Context, _ *sdkmcp.CallToolRequest, args
 		if err := s.autoCommit(); err != nil {
 			fmt.Fprintf(os.Stderr, "defn: auto-commit failed (post-delete): %v\n", err)
 		}
+		// The skip above holds for functions, not methods: removing a
+		// method can end its type's interface satisfaction.
+		s.resolveAfterMethodChange(d)
 		if s.idf != nil {
 			s.idf.Invalidate()
 		}
@@ -6850,6 +6861,16 @@ func (s *server) handleRename(_ context.Context, _ *sdkmcp.CallToolRequest, args
 		siblings, sErr := tx.GetModuleDefinitions(d.ModuleID)
 		if sErr == nil {
 			for _, m := range siblings {
+				// The type's struct fields are keyed by the bare type name
+				// too; left alone they stayed indexed under the old name
+				// (found by the index-equals-files oracle, 2026-12-10).
+				// Fields aren't top-level decls, so only the key changes.
+				if m.Kind == "field" && m.Receiver == oldBareName {
+					if err := tx.UpdateDefinitionReceiver(m.ID, args.NewName, m.Body, m.Signature); err != nil {
+						return errResult(fmt.Errorf("update field %s.%s: %w", oldBareName, m.Name, err))
+					}
+					continue
+				}
 				if m.Kind != "method" || m.ID == originalID {
 					continue
 				}
@@ -11585,6 +11606,11 @@ func alreadyFreshlyIngested(db store.Backend, projectDir string) bool {
 	if lastIngestStr, err := db.GetMeta("last_ingest"); err != nil || lastIngestStr == "" {
 		return false
 	}
+	// Built under older reference rules: not fresh, whatever the mtimes
+	// say -- one full re-resolve drops edges the old rules got wrong.
+	if !resolve.CurrentGeneration(db) {
+		return false
+	}
 
 	dbDir := filepath.Join(projectDir, ".defn")
 	var lastIngest int64
@@ -14197,4 +14223,31 @@ func (s *server) impactCallSites(impact *store.Impact) string {
 		sb.WriteString("\n(no textual reference sites found in the callers' bodies)\n")
 	}
 	return sb.String()
+}
+
+// resolveAfterMethodChange re-resolves the files whose edges depend on a
+// method's existence: the method's own file and its receiver type's file
+// (often different). Adding or removing a method changes which
+// interfaces the type satisfies, and that "implements" edge lives on the
+// type -- skipping this left a deleted method's type still recorded as
+// implementing the interface (found by the index-equals-files oracle,
+// 2026-12-10). No-op for anything but a method.
+func (s *server) resolveAfterMethodChange(d *store.Definition) {
+	if d == nil || d.Kind != "method" || d.Receiver == "" {
+		return
+	}
+	modPath := s.modulePath(d.ModuleID)
+	files := []string{d.SourceFile}
+	bare := strings.TrimPrefix(d.Receiver, "*")
+	if i := strings.IndexByte(bare, '['); i >= 0 {
+		bare = bare[:i]
+	}
+	if t, err := s.backend.GetDefinitionByNameAndReceiver(bare, modPath, ""); err == nil && t.SourceFile != "" && t.SourceFile != d.SourceFile {
+		files = append(files, t.SourceFile)
+	}
+	for _, f := range files {
+		if f != "" {
+			s.autoResolveFile(f, modPath)
+		}
+	}
 }
