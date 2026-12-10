@@ -55,7 +55,7 @@ func IngestPackages(db store.Backend, pkgs []*packages.Package, modulePath strin
 	// philosophy LoadAll already applies to a nested module that fails
 	// to LOAD at all (see discoverNestedModuleDirs's doc comment).
 	filtered := goload.FilterPackages(pkgs)
-	var ingestable []*packages.Package
+	var ingestable, broken []*packages.Package
 	var brokenErrs []string
 	for _, pkg := range filtered {
 		if len(pkg.Errors) > 0 {
@@ -64,7 +64,8 @@ func IngestPackages(db store.Backend, pkgs []*packages.Package, modulePath strin
 				errs = append(errs, e.Error())
 			}
 			brokenErrs = append(brokenErrs, errs...)
-			fmt.Fprintf(os.Stderr, "ingest: warning: skipping %s (package errors):\n%s\n", pkg.PkgPath, strings.Join(errs, "\n"))
+			fmt.Fprintf(os.Stderr, "ingest: warning: skipping %s (package errors; keeping its last indexed definitions):\n%s\n", pkg.PkgPath, strings.Join(errs, "\n"))
+			broken = append(broken, pkg)
 			continue
 		}
 		ingestable = append(ingestable, pkg)
@@ -87,6 +88,9 @@ func IngestPackages(db store.Backend, pkgs []*packages.Package, modulePath strin
 		initCounter:     make(map[string]int),
 		liveDefIDs:      make(map[int64]bool),
 		liveFileSources: make(map[int64]map[string]bool),
+	}
+	for _, pkg := range broken {
+		keepBrokenPackageLive(db, pkg, state)
 	}
 
 	// Store project-level files (go.mod, go.sum).
@@ -914,4 +918,43 @@ type structFieldCtx struct {
 // tool for a receiver identity key).
 func receiverTypeName(e ast.Expr) string {
 	return astutil.BareReceiverName(e)
+}
+
+// keepBrokenPackageLive marks a skipped (type-error) package's existing
+// definitions and file_sources rows as live, so the end-of-ingest prune
+// doesn't delete them. Skipping a broken package used to mean forgetting
+// it entirely: PruneStaleDefinitions is project-wide, so every def of a
+// package with a half-finished edit or a red test file -- the normal
+// state mid-way through an edit/test loop -- vanished from the index,
+// with all its refs, exactly when navigation mattered most. Keeping the
+// last good rows leaves them for the syntax-only per-file path
+// (ensureFresh / the file watcher / sync file:), which doesn't need the
+// package to type-check, to bring up to date.
+func keepBrokenPackageLive(db store.Backend, pkg *packages.Package, state *ingestState) {
+	pkgPath := strings.TrimSuffix(pkg.PkgPath, "_test")
+	mod, err := db.GetModuleByPath(pkgPath)
+	if err != nil || mod == nil {
+		return
+	}
+	sources, err := db.ListFileSources(mod.ID)
+	if err != nil {
+		return
+	}
+	for sourceFile := range sources {
+		if state.liveFileSources[mod.ID] == nil {
+			state.liveFileSources[mod.ID] = make(map[string]bool)
+		}
+		state.liveFileSources[mod.ID][sourceFile] = true
+		dir := ""
+		if idx := strings.LastIndex(sourceFile, "/"); idx >= 0 {
+			dir = sourceFile[:idx]
+		}
+		defs, err := db.FindDefinitionsByFile(dir, sourceFile, 0)
+		if err != nil {
+			continue
+		}
+		for _, d := range defs {
+			state.liveDefIDs[d.ID] = true
+		}
+	}
 }
