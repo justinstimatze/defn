@@ -154,6 +154,8 @@ func TestTestSelectionCommands_GroupsByPackageAndCapsLongLists(t *testing.T) {
 		"internal/big": {"TestA", "TestB", "TestC"},
 		"pkg/a":        {"TestX", "TestY"},
 	}}
+	sel.ByPkg["evil;rm -rf ~"] = []string{"TestPwn"}
+	sel.ByPkg["a b/$(x)"] = []string{"TestPwn2"}
 	got := sel.commands(2)
 	want := []string{
 		"go test . -run '^(TestRoot)$'",

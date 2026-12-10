@@ -427,6 +427,9 @@ func (sel *testSelection) commands(maxNames int) []string {
 	sort.Strings(dirs)
 	var cmds []string
 	for _, dir := range dirs {
+		if !safePkgDir.MatchString(filepath.ToSlash(dir)) || strings.HasPrefix(dir, "-") {
+			continue
+		}
 		pkg := "./" + filepath.ToSlash(dir)
 		if dir == "." {
 			pkg = "."
@@ -454,7 +457,11 @@ func (sel *testSelection) dispatchLine(max int) string {
 		if c.Receiver != "" {
 			name = "(" + c.Receiver + ")." + c.Name
 		}
-		parts = append(parts, fmt.Sprintf("%s (%s:%d)", name, c.SourceFile, c.StartLine))
+		file := c.SourceFile
+		if !safePkgDir.MatchString(filepath.ToSlash(file)) {
+			file = "?"
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s:%d)", name, file, c.StartLine))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -515,3 +522,11 @@ type testSelection struct {
 }
 
 var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+
+// safePkgDir matches package directories that are safe to paste into a
+// shell command unquoted. The `go test` lines this file prints are meant
+// to be copied and run (by an agent, from a hook note), and a directory
+// comes from the index's SourceFile -- a repo path, or whatever a //line
+// directive said -- so anything outside this charset is left out rather
+// than quoted.
+var safePkgDir = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+$`)
