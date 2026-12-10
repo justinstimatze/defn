@@ -42,9 +42,11 @@ Decisions:
 4. **Bench budget:** one focused run after the build, **96 runs**,
    shaped as **24 tasks x 4 arms x 1 run**. Arms: native; native + defn
    hook (no gopls); native + gopls MCP; native + gopls MCP + defn hook.
-   The no-gopls pair was added the same day (maintainer, after stope
-   declined gopls for memory): many real users won't run gopls, so defn
-   must be judged against plain native too. This raises the earlier
+   The no-gopls pair was added the same day: plain native (no gopls) is
+   what nearly every Claude Code user runs by default (gopls MCP is
+   experimental and opt-in), and projects can reasonably judge gopls not
+   worth enabling (stope: mostly JSON/prose lookups, rg already answers
+   its Go-symbol ones), so it is the realistic baseline, not a niche. This raises the earlier
    ~72-run budget by 24 runs. Plus the free real-user usage rerun on
    stope/winze/crystal.
 
@@ -370,7 +372,7 @@ the CLI.
 | gopls MCP (Go team) subsumes `go_refs` | Differentiate on test selection, persistent cross-session index, and multi-package refactors; if gopls covers those too, that is a Lose signal, not a reason to keep going. |
 | Hook latency on large repos | Warm serve over HTTP; hard 300ms budget, skip silently on timeout. |
 | Removing ops breaks existing users' habits | One-release legacy flag; tell stope/winze via dispatch with the migration note. |
-| Real users decline gopls (2026-12-10: stope declined it, since ~2 GB per session on a 14 GB host that froze sessions 121 times in 7 days; rg answers its Go-symbol lookups in under a second) | Resolved (maintainer, 2026-12-10): fourth arm added, native + defn hook without gopls (decisions 4 and 5). defn's hook opens SQLite read-only (~28 MB RSS), so it fits where gopls doesn't. |
+| Many projects won't enable gopls (2026-12-10: stope judged ~2 GB per session not worth what gopls adds for a mostly JSON/prose workload where rg already answers its Go lookups) | Resolved: plain native without gopls is its own baseline arm (decisions 4 and 5), as the default setup most users run. |
 | Bench noise hides a real effect | Three runs per task, bootstrap intervals reported, decision rule fixed before the runs. |
 
 ## 7. Decisions needed from the maintainer
