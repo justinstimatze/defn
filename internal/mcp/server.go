@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/format"
 	"go/parser"
 	"go/token"
@@ -549,6 +550,7 @@ func newMCPServer(ctx context.Context, database store.Backend, projDir string) (
 			// (a real grpc-go-2630 trajectory where this exact race
 			// corrupted search results and caused a wrong-function edit).
 			if alreadyFreshlyIngested(s.backend, projDir) {
+				s.reconcileUntrackedFiles()
 				s.ready.Store(true)
 				s.backfillNarratives(ctx)
 				return
@@ -13958,35 +13960,9 @@ func (s *server) watcherSync(changed []string, structural bool) error {
 	if structural {
 		return s.ingestAndResolve()
 	}
-	known, err := s.backend.AllFileHashes()
+	newFiles, err := s.untrackedGoFiles(changed)
 	if err != nil {
 		return s.ingestAndResolve()
-	}
-	var newFiles []string
-	for _, abs := range changed {
-		rel, relErr := filepath.Rel(s.projectDir, abs)
-		if relErr != nil {
-			rel = abs
-		}
-		if _, ok := known[rel]; ok {
-			continue
-		}
-		if _, ok := known[abs]; ok {
-			continue
-		}
-		newFiles = append(newFiles, abs)
-	}
-	// A new file under a gitignored path (a cloned corpus, build output)
-	// isn't part of the project -- full ingest never loads it either.
-	if len(newFiles) > 0 {
-		ignored := goload.GitIgnored(s.projectDir, newFiles)
-		kept := newFiles[:0]
-		for _, f := range newFiles {
-			if !ignored[f] {
-				kept = append(kept, f)
-			}
-		}
-		newFiles = kept
 	}
 	if len(newFiles) > watcherFullSyncThreshold {
 		return s.ingestAndResolve()
@@ -14041,3 +14017,84 @@ func buildVersion() string {
 // (a `go build` inside the repo, or a test binary). Bump it at release
 // time if you like, but installs from a tag never depend on it.
 const fallbackVersion = "0.26.97"
+
+// reconcileUntrackedFiles indexes .go files created while no serve was
+// watching. alreadyFreshlyIngested compares file mtimes against the
+// .defn directory's own mtime, which ANY later open of the DB bumps (a
+// CLI query, a second serve) -- so a file written between the last
+// ingest and that open passed as "fresh", and the watcher, whose first
+// poll only records a baseline, never saw it either: the file stayed
+// invisible to every query until something rewrote it. Called at
+// startup, before ready is set, so it can't race a query. A handful of
+// untracked files ingest one by one; a large backlog only gets a hint
+// rather than an unasked-for full reload on every start.
+func (s *server) reconcileUntrackedFiles() {
+	var all []string
+	_ = filepath.WalkDir(s.projectDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != s.projectDir && goload.SkipDirName(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") {
+			all = append(all, path)
+		}
+		return nil
+	})
+	untracked, err := s.untrackedGoFiles(all)
+	if err != nil || len(untracked) == 0 {
+		return
+	}
+	if len(untracked) > watcherFullSyncThreshold {
+		fmt.Fprintf(os.Stderr, "defn: %d .go files on disk are not in the index (e.g. %s); run `defn sync` to index them\n", len(untracked), untracked[0])
+		return
+	}
+	if err := s.watcherSync(untracked, false); err != nil {
+		fmt.Fprintf(os.Stderr, "defn: indexing %d untracked .go files failed: %v\n", len(untracked), err)
+	}
+}
+
+// untrackedGoFiles returns the paths (absolute .go files) the index has
+// no file record for and that a full ingest WOULD load -- i.e. not
+// under a gitignored path (a cloned corpus, build output) and not
+// excluded by build constraints for this platform (foo_windows.go,
+// //go:build ignore), which full ingest never loads either and which
+// would otherwise look perpetually "new".
+func (s *server) untrackedGoFiles(paths []string) ([]string, error) {
+	known, err := s.backend.AllFileHashes()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, abs := range paths {
+		rel, relErr := filepath.Rel(s.projectDir, abs)
+		if relErr != nil {
+			rel = abs
+		}
+		if _, ok := known[rel]; ok {
+			continue
+		}
+		if _, ok := known[abs]; ok {
+			continue
+		}
+		if match, mErr := build.Default.MatchFile(filepath.Dir(abs), filepath.Base(abs)); mErr == nil && !match {
+			continue
+		}
+		out = append(out, abs)
+	}
+	if len(out) > 0 {
+		ignored := goload.GitIgnored(s.projectDir, out)
+		kept := out[:0]
+		for _, f := range out {
+			if !ignored[f] {
+				kept = append(kept, f)
+			}
+		}
+		out = kept
+	}
+	return out, nil
+}

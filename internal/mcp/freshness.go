@@ -171,7 +171,14 @@ func (s *server) ensureFresh(req *sdkmcp.CallToolRequest) string {
 		return ""
 	}
 
-	healed := 0
+	// Two passes: ingest EVERY changed file before resolving any. One
+	// interleaved ingest+resolve per file (in map order, i.e. random)
+	// lost edges whenever a caller's file was resolved before its
+	// callee's file was re-ingested -- a sed rename Foo->Baz across a.go
+	// and b.go left b's call to a.Baz pointing at a def that didn't
+	// exist yet, so Use ended with no callee at all (the ~1-in-30 flake
+	// in TestWatcherSync_SedRenameAcrossPackagesMovesCallers).
+	ingested := changed[:0:0]
 	for _, rel := range changed {
 		abs := rel
 		if !filepath.IsAbs(abs) {
@@ -179,6 +186,14 @@ func (s *server) ensureFresh(req *sdkmcp.CallToolRequest) string {
 		}
 		if _, err := ingest.IngestFile(s.backend, s.projectDir, abs); err != nil {
 			continue
+		}
+		ingested = append(ingested, rel)
+	}
+	healed := 0
+	for _, rel := range ingested {
+		abs := rel
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(s.projectDir, rel)
 		}
 		if err := resolve.ResolveFile(s.backend, s.projectDir, abs); err != nil {
 			continue

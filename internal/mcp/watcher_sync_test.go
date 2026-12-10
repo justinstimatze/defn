@@ -160,3 +160,27 @@ func writeWatcherFile(t *testing.T, projDir, rel, src string) string {
 	}
 	return abs
 }
+
+// TestReconcileUntrackedFiles_IndexesFilesCreatedWhileNotWatching: a
+// file written while no serve ran must be indexed at startup even when
+// alreadyFreshlyIngested passes, and a build-constrained file full
+// ingest would skip must stay out.
+func TestReconcileUntrackedFiles_IndexesFilesCreatedWhileNotWatching(t *testing.T) {
+	s, projDir := setupWatcherProject(t)
+	writeWatcherFile(t, projDir, "b/late.go", "package b\n\nimport \"proj/a\"\n\n// Late was written while defn wasn't running.\nfunc Late() int {\n\treturn a.Foo()\n}\n")
+	writeWatcherFile(t, projDir, "b/ignored.go", "//go:build ignore\n\npackage main\n\nfunc Ignored() {}\n")
+	s.reconcileUntrackedFiles()
+	if got := callerNames(t, s, "Foo", "proj/a"); !slices.Contains(got, "Late") {
+		t.Errorf("Late (created while not watching) should be indexed as a caller of Foo, got %v", got)
+	}
+	if _, err := s.backend.GetDefinitionByName("Ignored", "proj/b"); err == nil {
+		t.Error("a //go:build ignore file was indexed; full ingest never loads it")
+	}
+	left, err := s.untrackedGoFiles([]string{filepath.Join(projDir, "b", "late.go"), filepath.Join(projDir, "b", "ignored.go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Errorf("after reconcile nothing should be untracked, got %v", left)
+	}
+}
