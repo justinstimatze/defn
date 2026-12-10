@@ -361,6 +361,7 @@ the CLI.
 | gopls MCP (Go team) subsumes `go_refs` | Differentiate on test selection, persistent cross-session index, and multi-package refactors; if gopls covers those too, that is a Lose signal, not a reason to keep going. |
 | Hook latency on large repos | Warm serve over HTTP; hard 300ms budget, skip silently on timeout. |
 | Removing ops breaks existing users' habits | One-release legacy flag; tell stope/winze via dispatch with the migration note. |
+| Real users decline gopls (2026-12-10: stope declined it, since ~2 GB per session on a 14 GB host that froze sessions 121 times in 7 days; rg answers its Go-symbol lookups in under a second) | The bench's "native + gopls" baseline may not be what memory-constrained users actually run. Add a fourth arm, native + defn hook without gopls, or report the hook arm against plain native too. defn's hook opens SQLite read-only (~28 MB RSS), so it fits where gopls doesn't. |
 | Bench noise hides a real effect | Three runs per task, bootstrap intervals reported, decision rule fixed before the runs. |
 
 ## 7. Decisions needed from the maintainer
