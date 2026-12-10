@@ -281,3 +281,25 @@ func writeClaudeHooks(modulePath string) {
 
 //go:embed assets/defn-capture-question.sh
 var captureQuestionHookScript string
+
+// refreshInstalledProjectConfig updates the defn-owned pieces a project
+// ALREADY has -- the marked CLAUDE.md section, the .defn/hooks capture
+// script -- to the current binary's versions, without creating any
+// that are absent or touching .mcp.json / settings. It's what a
+// re-ingest or sync runs instead of writeProjectConfig: an upgrade
+// still delivers new guidance and hook fixes to adopted projects, while
+// a project that removed (or never had) the section keeps it that way.
+func refreshInstalledProjectConfig(modulePath string) {
+	if data, err := os.ReadFile(filepath.Join(modulePath, "CLAUDE.md")); err == nil &&
+		strings.Contains(string(data), "<!-- defn:begin -->") {
+		writeCLAUDEMDSection(modulePath)
+	}
+	hookPath := filepath.Join(modulePath, ".defn", "hooks", "defn-capture-question.sh")
+	if cur, err := os.ReadFile(hookPath); err == nil && string(cur) != captureQuestionHookScript {
+		if werr := os.WriteFile(hookPath, []byte(captureQuestionHookScript), 0755); werr != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not update %s: %v\n", hookPath, werr)
+		} else {
+			fmt.Fprintf(os.Stderr, "updated %s\n", hookPath)
+		}
+	}
+}

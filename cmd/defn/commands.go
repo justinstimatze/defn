@@ -259,9 +259,13 @@ func cmdIngest(modulePath string, reindex bool) {
 	// 33-line instructions section appended to their tracked CLAUDE.md
 	// (deliberately absent; they reverted it) plus rewritten .mcp.json and
 	// .claude/settings.local.json (2026-12-10). `defn init` still always
-	// (re)writes them.
-	if previouslyIngested(db) {
+	// (re)writes them. A re-ingest still REFRESHES what defn already
+	// installed -- an existing marked CLAUDE.md section, an existing hook
+	// script -- so guidance and hook fixes keep reaching adopted projects;
+	// it just never adds what isn't there.
+	if !reindex && previouslyIngested(db) {
 		reindex = true
+		defer refreshInstalledProjectConfig(modulePath)
 	}
 
 	// Fast path: when only a small number of files have changed and no

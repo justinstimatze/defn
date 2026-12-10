@@ -320,3 +320,44 @@ func TestWriteCLAUDEMDSection_CurrentSectionIsNotRewritten(t *testing.T) {
 		t.Errorf("CLAUDE.md was rewritten although its defn section was already current")
 	}
 }
+
+// TestRefreshInstalledProjectConfig_UpdatesOnlyWhatExists: a re-ingest
+// refreshes an existing defn section and hook script, but never adds a
+// section to a CLAUDE.md without one, nor creates .mcp.json/settings.
+func TestRefreshInstalledProjectConfig_UpdatesOnlyWhatExists(t *testing.T) {
+	bare := t.TempDir()
+	userMD := "# my project\n\nno defn here.\n"
+	if err := os.WriteFile(filepath.Join(bare, "CLAUDE.md"), []byte(userMD), 0644); err != nil {
+		t.Fatal(err)
+	}
+	refreshInstalledProjectConfig(bare)
+	if got, _ := os.ReadFile(filepath.Join(bare, "CLAUDE.md")); string(got) != userMD {
+		t.Errorf("CLAUDE.md without a defn section was modified:\n%s", got)
+	}
+	for _, p := range []string{".mcp.json", ".claude/settings.local.json", ".defn/hooks/defn-capture-question.sh"} {
+		if _, err := os.Stat(filepath.Join(bare, p)); !os.IsNotExist(err) {
+			t.Errorf("%s was created by a refresh", p)
+		}
+	}
+
+	adopted := t.TempDir()
+	stale := userMD + "\n<!-- defn:begin -->\nold guidance\n<!-- defn:end -->\n"
+	if err := os.WriteFile(filepath.Join(adopted, "CLAUDE.md"), []byte(stale), 0644); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(adopted, ".defn", "hooks", "defn-capture-question.sh")
+	if err := os.MkdirAll(filepath.Dir(hook), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/bash\n# old\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	refreshInstalledProjectConfig(adopted)
+	got, _ := os.ReadFile(filepath.Join(adopted, "CLAUDE.md"))
+	if strings.Contains(string(got), "old guidance") || !strings.HasPrefix(string(got), userMD) {
+		t.Errorf("existing defn section not refreshed in place:\n%s", got)
+	}
+	if h, _ := os.ReadFile(hook); string(h) != captureQuestionHookScript {
+		t.Error("existing hook script not refreshed to the current version")
+	}
+}
