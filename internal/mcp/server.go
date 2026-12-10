@@ -3566,9 +3566,11 @@ func (s *server) ingestAndResolve() error {
 	return nil
 }
 
-// watchFiles polls for .go file changes and auto-reingests when detected.
-// This keeps the defn database in sync when files are edited outside defn
-// (e.g. via Edit/Write tools, vim, or other processes).
+// watchFiles polls for .go file changes and syncs the DB when it sees
+// one. This keeps the defn database in sync when files are edited
+// outside defn (e.g. via Edit/Write tools, sed, vim, or other
+// processes). The sync is incremental -- see watcherSync -- so an
+// outside edit costs a per-file re-ingest, not a full-module load.
 func (s *server) watchFiles(ctx context.Context) {
 	// Poll responsively while edits are happening, but back off when idle so
 	// a forgotten serve doesn't walk the whole tree every few seconds
@@ -3591,33 +3593,50 @@ func (s *server) watchFiles(ctx context.Context) {
 		// in-place modifications (truncate+write, which doesn't bump parent
 		// dir mtime on ext4/xfs). Dir-only would silently miss every in-place
 		// edit from emit.Emit, code(op:"edit"), or editors using in-place save.
+		// go.mod/go.work are tracked too: a module-graph change is the one
+		// case watcherSync still answers with a full load.
 		var newest int64
+		var changedFiles []string
+		structural := false
 		filepath.Walk(s.projectDir, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return nil
 			}
+			isModFile := false
 			if info.IsDir() {
 				base := filepath.Base(path)
 				if base == ".defn" || base == ".defn-server" || base == ".git" || base == "vendor" || base == "node_modules" {
 					return filepath.SkipDir
 				}
+			} else if base := filepath.Base(path); base == "go.mod" || base == "go.work" {
+				isModFile = true
 			} else if !strings.HasSuffix(path, ".go") {
 				return nil
 			}
-			if mod := info.ModTime().UnixNano(); mod > newest {
+			mod := info.ModTime().UnixNano()
+			if mod > newest {
 				newest = mod
+			}
+			if lastMod > 0 && mod > lastMod {
+				if isModFile {
+					structural = true
+				} else if !info.IsDir() {
+					changedFiles = append(changedFiles, path)
+				}
 			}
 			return nil
 		})
 
 		changed := newest > lastMod && lastMod > 0
 		if changed {
-			// Skip the re-ingest if startup ingest or autoResolve ran
+			// Skip the sync if startup ingest or another sync ran
 			// recently — but DO NOT advance lastMod, so the next tick
 			// after the 10s window retries this change instead of
 			// silently dropping it.
 			if time.Now().UnixNano()-s.lastResolved.Load() >= int64(10*time.Second) {
-				s.ingestAndResolve()
+				if err := s.watcherSync(changedFiles, structural); err != nil {
+					fmt.Fprintf(os.Stderr, "defn: watcher sync failed: %v\n", err)
+				}
 				lastMod = newest
 			}
 			interval = minInterval
@@ -13909,4 +13928,80 @@ func (s *server) markPendingResolve(sourceFile string) {
 	}
 	s.pendingResolveFiles[sourceFile] = true
 	s.pendingResolveMu.Unlock()
+}
+
+// watcherFullSyncThreshold is how many brand-new .go files one watcher
+// tick may see before it gives up on per-file ingest and falls back to
+// the full-module ingestAndResolve. A handful of new files is an agent
+// or editor creating them; dozens is a branch switch or a generator,
+// where one shared packages.Load beats N single-package loads.
+const watcherFullSyncThreshold = 25
+
+// watcherSync brings the DB up to date after watchFiles saw on-disk
+// changes. changed holds the absolute paths of .go files whose mtime
+// moved this tick; structural reports a go.mod/go.work change.
+//
+// It used to always call ingestAndResolve -- a full-module
+// packages.Load with deps and tests -- so ONE sed on one file in a
+// ~300-package repo cost a 10-minute, ~1.8 GB re-typecheck (stope,
+// 2026-12-10), and every outside edit repeated it. Now edits and
+// deletions of files the DB already knows heal per file via
+// ensureFresh (the same hash-checked path every query already runs),
+// and new files ingest one by one. The full load is kept only for
+// module-graph changes and bulk arrivals, and as the fallback when any
+// per-file step fails.
+func (s *server) watcherSync(changed []string, structural bool) error {
+	if structural {
+		return s.ingestAndResolve()
+	}
+	known, err := s.backend.AllFileHashes()
+	if err != nil {
+		return s.ingestAndResolve()
+	}
+	var newFiles []string
+	for _, abs := range changed {
+		rel, relErr := filepath.Rel(s.projectDir, abs)
+		if relErr != nil {
+			rel = abs
+		}
+		if _, ok := known[rel]; ok {
+			continue
+		}
+		if _, ok := known[abs]; ok {
+			continue
+		}
+		newFiles = append(newFiles, abs)
+	}
+	if len(newFiles) > watcherFullSyncThreshold {
+		return s.ingestAndResolve()
+	}
+
+	healed := s.ensureFresh(nil) != ""
+	if len(newFiles) > 0 {
+		for _, abs := range newFiles {
+			if _, err := ingest.IngestFile(s.backend, s.projectDir, abs); err != nil {
+				return s.ingestAndResolve()
+			}
+			if err := resolve.ResolveFile(s.backend, s.projectDir, abs); err != nil {
+				return s.ingestAndResolve()
+			}
+		}
+		if err := s.autoCommit(); err != nil {
+			return fmt.Errorf("commit: %w", err)
+		}
+		healed = true
+	}
+	if healed {
+		if s.respCache != nil {
+			s.respCache.invalidateAll()
+		}
+		if s.reach != nil {
+			s.reach.invalidate()
+		}
+		if s.idf != nil {
+			s.idf.Invalidate()
+		}
+	}
+	s.lastResolved.Store(time.Now().UnixNano())
+	return nil
 }

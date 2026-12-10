@@ -636,3 +636,20 @@ func (c *respCache) readDowngradedEpochsAgo(sess *sdkmcp.ServerSession, name str
 	}
 	return sc.compactionEpoch - epoch, true
 }
+
+// invalidateAll is invalidate across every live session. Used by
+// background paths (the file watcher's incremental heal) that change
+// the DB without a request -- and so without a session -- in hand.
+// Without it, a def the watcher just re-ingested could still be
+// short-circuited by a session's pre-heal bodyServed/readDowngraded
+// entry, and the next query's own ensureFresh probe would find the
+// tree already clean and never clear it.
+func (c *respCache) invalidateAll() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, sc := range c.sessions {
+		sc.bodyServed = nil
+		sc.readDowngraded = nil
+		sc.lastTestRun = nil
+	}
+}
