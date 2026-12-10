@@ -112,7 +112,7 @@ testdata/           Test fixtures.
 
 This project is indexed in defn (`.defn/`). For any `.go` file, use the `code` MCP tool — **not** Read, Bash, Grep, or Edit. Those built-ins are reserved for non-Go files (yaml, json, md, sh, `go.mod`, Dockerfile).
 
-**This is enforced, not just requested.** `hooks/defn-go-guard.sh` blocks `Read`/`Write`/`Edit`/`MultiEdit` on `.go` paths and Bash dumps (`cat`/`head`/`tail`/etc.) of `.go` files. Escape hatch (rare, e.g. a known defn write-path bug): `touch ~/.claude-allow-go-edit` before the one blocked call you need — self-consuming, no manual removal needed.
+**No longer enforced (2026-12-10).** The blocking guard (`hooks/defn-go-guard.sh`) was removed from this repo's settings per the redesign decisions (`docs/redesign-plan-2026-12-10.md`, decision 3: measured +154% cost with it on). This section is now a convention for dogfooding. A PostToolUse hook (`defn tests --hook`) names the tests that reach any `.go` edit made with native Edit/Write.
 
 **Do not `ls` and `Read` files by hand.** Start any Go task with `code(op:"overview")` to see the project shape, then drill in with `search` / `outline` / `impact`.
 

@@ -124,6 +124,8 @@ func main() {
 			impactName = os.Args[3]
 		}
 		cmdImpact(impactName, jsonFlag)
+	case "tests":
+		cmdTests(os.Args[2:])
 	case "untested":
 		cmdUntested()
 	case "lint":

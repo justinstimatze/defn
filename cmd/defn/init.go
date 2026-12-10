@@ -186,89 +186,41 @@ func defnBinaryPath() string {
 	return absBin
 }
 
-// writeClaudeHooks installs the UserPromptSubmit hook that grounds the
-// #203 starter bundle in the real user question instead of a weak
-// per-op fallback (a bare search pattern, an op name) -- see
-// lastUserQuestion's doc comment in internal/mcp for the full
-// mechanism. #241: this was previously dev-only tooling
-// (hooks/defn-capture-question.sh, wired only in this repo's own
-// .claude/settings.local.json), never installed for consuming
-// projects -- every real defn init user got the weaker fallback
-// silently. Root-caused via a real grpc-go-2630 head-to-head-go
-// trajectory where the starter bundle grounded on the literal search
-// term "drop" instead of the actual problem statement, surfaced an
-// unrelated same-named "drop" feature elsewhere in the package, and
-// contributed to a wrong-function edit.
+// writeClaudeHooks installs defn's Claude Code hook into the project's
+// .claude/settings.local.json: a PostToolUse hook on Edit/Write/MultiEdit
+// that runs `defn tests --hook`, which -- only when there is something
+// to say -- tells the agent which tests reach the Go code it just
+// changed and which callers reach it through an interface (the two
+// things grep and the compiler don't show). Redesign 2026-12-10: defn's
+// information is delivered passively instead of asking the agent to
+// call defn instead of its native tools.
 //
-// #328 (external report, winze, reproduced on a throwaway module):
-// writes to .claude/settings.local.json, defn's own gitignored
-// per-machine config, not .claude/settings.json -- the latter is
-// tracked in many consuming repos, and committing an absolute
-// filesystem path into it both leaks the local path and registers a
-// hook no other checkout can resolve. The hook command itself uses
-// ${CLAUDE_PROJECT_DIR} (a Claude Code-documented path placeholder,
-// expanded to the project root at hook-run time) instead of the
-// absolute hookPath, so the entry is portable across machines and
-// checkouts even if it were committed.
+// It also removes defn's old UserPromptSubmit question-capture entry,
+// which only fed the starter bundle (off by default now; it leaked one
+// session's prompt into another's answers). Nothing else is touched.
 //
-// Idempotent -- preserves any other hooks already declared in
-// settings.local.json (own or third-party), and does not add a second
-// UserPromptSubmit entry for defn's hook on repeat init/ingest calls.
-// Writes the script to .defn/hooks/ (gitignored, like the rest of
-// .defn/) rather than the project's own hooks/ directory, so it never
-// collides with a user-authored script of the same name.
+// #328: settings.local.json (defn's own gitignored per-machine file),
+// never the commonly-tracked settings.json. The command holds the
+// absolute path of this defn binary, same as .mcp.json's entry.
+// Idempotent; preserves every other hook and setting.
 func writeClaudeHooks(modulePath string) {
-	hookDir := filepath.Join(modulePath, ".defn", "hooks")
-	if err := os.MkdirAll(hookDir, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not create %s: %v\n", hookDir, err)
-		return
-	}
-	hookPath := filepath.Join(hookDir, "defn-capture-question.sh")
-	if err := os.WriteFile(hookPath, []byte(captureQuestionHookScript), 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not write %s: %v\n", hookPath, err)
-		return
-	}
-
 	settingsPath := filepath.Join(modulePath, ".claude", "settings.local.json")
 	settings := map[string]any{}
 	if data, err := os.ReadFile(settingsPath); err == nil {
-		json.Unmarshal(data, &settings)
-	}
-	hooksSection, _ := settings["hooks"].(map[string]any)
-	if hooksSection == nil {
-		hooksSection = map[string]any{}
-	}
-	submitGroups, _ := hooksSection["UserPromptSubmit"].([]any)
-
-	command := "bash ${CLAUDE_PROJECT_DIR}/.defn/hooks/defn-capture-question.sh"
-	for _, g := range submitGroups {
-		group, ok := g.(map[string]any)
-		if !ok {
-			continue
-		}
-		entries, _ := group["hooks"].([]any)
-		for _, e := range entries {
-			entry, ok := e.(map[string]any)
-			if !ok {
-				continue
-			}
-			if cmd, _ := entry["command"].(string); cmd == command {
-				return // already installed
-			}
+		if err := json.Unmarshal(data, &settings); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %s is not valid JSON; leaving it alone: %v\n", settingsPath, err)
+			return
 		}
 	}
-
-	submitGroups = append(submitGroups, map[string]any{
-		"hooks": []any{
-			map[string]any{"type": "command", "command": command},
-		},
-	})
-	hooksSection["UserPromptSubmit"] = submitGroups
-	settings["hooks"] = hooksSection
-
-	claudeDir := filepath.Join(modulePath, ".claude")
-	if err := os.MkdirAll(claudeDir, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not create %s: %v\n", claudeDir, err)
+	absBin, err := os.Executable()
+	if err != nil {
+		absBin = "defn"
+	}
+	if !setDefnHooks(settings, absBin) {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0755); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not create %s: %v\n", filepath.Dir(settingsPath), err)
 		return
 	}
 	settingsJSON, _ := json.MarshalIndent(settings, "", "  ")
@@ -279,27 +231,106 @@ func writeClaudeHooks(modulePath string) {
 	fmt.Fprintf(os.Stderr, "wrote Claude Code hook config to %s\n", settingsPath)
 }
 
-//go:embed assets/defn-capture-question.sh
-var captureQuestionHookScript string
-
 // refreshInstalledProjectConfig updates the defn-owned pieces a project
-// ALREADY has -- the marked CLAUDE.md section, the .defn/hooks capture
-// script -- to the current binary's versions, without creating any
-// that are absent or touching .mcp.json / settings. It's what a
-// re-ingest or sync runs instead of writeProjectConfig: an upgrade
-// still delivers new guidance and hook fixes to adopted projects, while
-// a project that removed (or never had) the section keeps it that way.
+// ALREADY has -- the marked CLAUDE.md section, defn's own entries in
+// .claude/settings.local.json -- to the current binary's versions,
+// without creating anything that is absent or touching .mcp.json. It's
+// what a re-ingest or sync runs instead of writeProjectConfig: an
+// upgrade still delivers new guidance and hooks to adopted projects,
+// while a project that removed (or never had) them keeps it that way.
 func refreshInstalledProjectConfig(modulePath string) {
 	if data, err := os.ReadFile(filepath.Join(modulePath, "CLAUDE.md")); err == nil &&
 		strings.Contains(string(data), "<!-- defn:begin -->") {
 		writeCLAUDEMDSection(modulePath)
 	}
-	hookPath := filepath.Join(modulePath, ".defn", "hooks", "defn-capture-question.sh")
-	if cur, err := os.ReadFile(hookPath); err == nil && string(cur) != captureQuestionHookScript {
-		if werr := os.WriteFile(hookPath, []byte(captureQuestionHookScript), 0755); werr != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not update %s: %v\n", hookPath, werr)
+	if data, err := os.ReadFile(filepath.Join(modulePath, ".claude", "settings.local.json")); err == nil &&
+		(strings.Contains(string(data), "/.defn/hooks/defn-capture-question.sh") || strings.Contains(string(data), defnTestsHookSuffix)) {
+		writeClaudeHooks(modulePath)
+	}
+}
+
+// defnTestsHookSuffix identifies defn's PostToolUse hook entry
+// regardless of which defn binary path its command names.
+const defnTestsHookSuffix = " tests --hook"
+
+// setDefnHooks edits a decoded settings.local.json in place so defn's
+// hooks are exactly the current ones -- one PostToolUse
+// `<absBin> tests --hook` entry, no question-capture entry -- and
+// reports whether anything changed. Every non-defn hook is preserved.
+func setDefnHooks(settings map[string]any, absBin string) bool {
+	hooksSection, _ := settings["hooks"].(map[string]any)
+	if hooksSection == nil {
+		hooksSection = map[string]any{}
+	}
+	changed := false
+
+	// Drop defn's old question-capture entry (and any group it empties).
+	if groups, ok := hooksSection["UserPromptSubmit"].([]any); ok {
+		var kept []any
+		for _, g := range groups {
+			group, ok := g.(map[string]any)
+			if !ok {
+				kept = append(kept, g)
+				continue
+			}
+			entries, _ := group["hooks"].([]any)
+			var keptEntries []any
+			for _, e := range entries {
+				if entry, ok := e.(map[string]any); ok {
+					if cmd, _ := entry["command"].(string); strings.Contains(cmd, "/.defn/hooks/defn-capture-question.sh") {
+						changed = true
+						continue
+					}
+				}
+				keptEntries = append(keptEntries, e)
+			}
+			if len(keptEntries) == 0 && len(entries) > 0 {
+				continue
+			}
+			group["hooks"] = keptEntries
+			kept = append(kept, group)
+		}
+		if len(kept) == 0 {
+			delete(hooksSection, "UserPromptSubmit")
 		} else {
-			fmt.Fprintf(os.Stderr, "updated %s\n", hookPath)
+			hooksSection["UserPromptSubmit"] = kept
 		}
 	}
+
+	// Ensure exactly one PostToolUse `tests --hook` entry, pointing at absBin.
+	command := `"` + absBin + `"` + defnTestsHookSuffix
+	post, _ := hooksSection["PostToolUse"].([]any)
+	found := false
+	for _, g := range post {
+		group, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		entries, _ := group["hooks"].([]any)
+		for _, e := range entries {
+			entry, ok := e.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cmd, _ := entry["command"].(string); strings.HasSuffix(cmd, defnTestsHookSuffix) {
+				found = true
+				if cmd != command {
+					entry["command"] = command
+					changed = true
+				}
+			}
+		}
+	}
+	if !found {
+		post = append(post, map[string]any{
+			"matcher": "Edit|Write|MultiEdit",
+			"hooks": []any{
+				map[string]any{"type": "command", "command": command, "timeout": 10},
+			},
+		})
+		hooksSection["PostToolUse"] = post
+		changed = true
+	}
+	settings["hooks"] = hooksSection
+	return changed
 }
