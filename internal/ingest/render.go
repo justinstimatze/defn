@@ -196,3 +196,33 @@ func typeString(expr ast.Expr) string {
 		return "<unknown>"
 	}
 }
+
+// seedSourceFileCache installs parse-time bytes (goload's snapshot) so
+// renderNode and the stored file_sources rows use exactly what the AST
+// offsets were computed against, never a later on-disk version.
+func seedSourceFileCache(snap map[string][]byte) {
+	sourceFileMu.Lock()
+	defer sourceFileMu.Unlock()
+	for name, data := range snap {
+		sourceFileCache[name] = data
+	}
+}
+
+// sourceBytes returns absFile's source as ingest should see it: the
+// cached bytes when present (seeded from the parse-time snapshot by
+// IngestPackages, or by IngestFile from the bytes it parsed), else a
+// fresh read that is then cached so every later use of this file in the
+// same ingest agrees with it.
+func sourceBytes(absFile string) ([]byte, error) {
+	sourceFileMu.Lock()
+	defer sourceFileMu.Unlock()
+	if data, ok := sourceFileCache[absFile]; ok && data != nil {
+		return data, nil
+	}
+	data, err := os.ReadFile(absFile)
+	if err != nil {
+		return nil, err
+	}
+	sourceFileCache[absFile] = data
+	return data, nil
+}

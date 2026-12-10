@@ -38,6 +38,7 @@ func Ingest(db store.Backend, modulePath string) error {
 // and resolve, saving ~1-2 GB of memory.
 func IngestPackages(db store.Backend, pkgs []*packages.Package, modulePath string) error {
 	clearSourceFileCache()
+	seedSourceFileCache(goload.TakeSourceSnapshot())
 
 	// Packages with their own load/type errors (a pre-existing compile
 	// error in a nested module's test file, an unrelated broken
@@ -284,7 +285,7 @@ func ingestPackage(db store.Backend, pkg *packages.Package, modulePath string, s
 		// merge base when defs have been edited). Read failures are
 		// non-fatal — the definitions/bodies path still works for queries.
 		if absFile != "" && sourceFile != "" {
-			if raw, err := os.ReadFile(absFile); err == nil {
+			if raw, err := sourceBytes(absFile); err == nil {
 				if err := db.SetFileSource(mod.ID, sourceFile, string(raw)); err != nil {
 					return fmt.Errorf("set file source for %s: %w", sourceFile, err)
 				}

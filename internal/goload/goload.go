@@ -4,10 +4,14 @@ package goload
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -22,6 +26,9 @@ import (
 // experimental go.mod, etc.) is skipped with a warning rather than
 // failing the whole ingest over one subtree.
 func LoadAll(dir string) ([]*packages.Package, error) {
+	// Start from an empty snapshot so bytes from an earlier, never-
+	// ingested load aren't carried along (see sourceSnapshot).
+	TakeSourceSnapshot()
 	pkgs, err := LoadPattern(dir, "./...")
 	if err != nil {
 		return nil, err
@@ -98,8 +105,9 @@ func LoadPattern(dir, pattern string) ([]*packages.Package, error) {
 			packages.NeedTypesInfo |
 			packages.NeedImports |
 			packages.NeedEmbedPatterns,
-		Dir:   dir,
-		Tests: true,
+		Dir:       dir,
+		Tests:     true,
+		ParseFile: parseAndCapture,
 	}
 	pkgs, err := packages.Load(cfg, pattern)
 	if err != nil {
@@ -156,3 +164,41 @@ func discoverNestedModuleDirs(rootDir string) ([]string, error) {
 	}
 	return nested, nil
 }
+
+// TakeSourceSnapshot returns the parse-time bytes of every file loaded
+// since the last call, keyed by the filename the token.FileSet reports,
+// and resets the snapshot so a long-lived serve doesn't retain a whole
+// module's source between loads.
+func TakeSourceSnapshot() map[string][]byte {
+	sourceSnapshotMu.Lock()
+	defer sourceSnapshotMu.Unlock()
+	snap := sourceSnapshot
+	sourceSnapshot = map[string][]byte{}
+	return snap
+}
+
+// parseAndCapture is the packages.Config.ParseFile hook: it records the
+// bytes being parsed in sourceSnapshot, then parses them with the same
+// mode go/packages uses by default.
+func parseAndCapture(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
+	sourceSnapshotMu.Lock()
+	sourceSnapshot[filename] = src
+	sourceSnapshotMu.Unlock()
+	return parser.ParseFile(fset, filename, src, parser.AllErrors|parser.ParseComments)
+}
+
+// sourceSnapshot holds, per filename, the exact bytes go/packages
+// handed the parser during the most recent load. Ingest renders def
+// bodies by slicing source text at AST offsets; if it re-read the file
+// from disk instead, any edit landing between parse and render (a full
+// load takes minutes on a large module) produced offsets from one
+// version sliced into the bytes of another -- silently storing
+// truncated or shifted bodies that then made emit fail to parse.
+// Confirmed live on defn's own repo, 2026-12-10: a const edited to a
+// var while a background full ingest ran was stored as exactly its old
+// 25-byte length cut from the new text.
+var sourceSnapshot = map[string][]byte{}
+
+// sourceSnapshotMu guards sourceSnapshot; go/packages parses files
+// concurrently.
+var sourceSnapshotMu sync.Mutex

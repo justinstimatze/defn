@@ -57,8 +57,16 @@ func IngestFile(db store.Backend, modulePath string, filePath string) (int, erro
 		return len(before), nil
 	}
 
+	// Read once and use these same bytes to parse, to store as the file
+	// source, and to render bodies from -- three separate reads let an
+	// edit landing in between pair one version's AST offsets with
+	// another version's text (see goload.sourceSnapshot).
+	raw, err := os.ReadFile(absFile)
+	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", relFile, err)
+	}
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, absFile, nil, parser.ParseComments)
+	file, err := parser.ParseFile(fset, absFile, raw, parser.ParseComments)
 	if err != nil {
 		return 0, fmt.Errorf("parse %s: %w", relFile, err)
 	}
@@ -97,15 +105,13 @@ func IngestFile(db store.Backend, modulePath string, filePath string) (int, erro
 	}
 
 	// Phase C: capture raw source as the authoritative representation.
-	if raw, err := os.ReadFile(absFile); err == nil {
-		if err := db.SetFileSource(mod.ID, relFile, string(raw)); err != nil {
-			return 0, fmt.Errorf("set file source: %w", err)
-		}
+	if err := db.SetFileSource(mod.ID, relFile, string(raw)); err != nil {
+		return 0, fmt.Errorf("set file source: %w", err)
 	}
 
-	// Clear the source file cache so renderNode reads fresh content.
+	// Point renderNode at the exact bytes just parsed.
 	sourceFileMu.Lock()
-	delete(sourceFileCache, absFile)
+	sourceFileCache[absFile] = raw
 	sourceFileMu.Unlock()
 
 	// #NEW: snapshot this file's currently-known def IDs BEFORE
