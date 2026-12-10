@@ -39,10 +39,14 @@ Decisions:
    post-edit hook, `apply` if it earns use, the ingest/resolve engine
    (test selection runs on it) and the public `db/` package.
 3. **Remove the blocking guard hook everywhere**, including this repo.
-4. **Bench budget:** one focused run after the build, about 72 runs,
-   shaped as **24 tasks x 3 arms x 1 run** (arms: native; native +
-   gopls MCP; native + gopls MCP + defn hook). Plus the free real-user
-   usage rerun on stope/winze/crystal.
+4. **Bench budget:** one focused run after the build, **96 runs**,
+   shaped as **24 tasks x 4 arms x 1 run**. Arms: native; native + defn
+   hook (no gopls); native + gopls MCP; native + gopls MCP + defn hook.
+   The no-gopls pair was added the same day (maintainer, after stope
+   declined gopls for memory): many real users won't run gopls, so defn
+   must be judged against plain native too. This raises the earlier
+   ~72-run budget by 24 runs. Plus the free real-user usage rerun on
+   stope/winze/crystal.
 
    Power check (from prom-opus per-task log cost ratios, SD 0.43 across
    15 tasks): 8 tasks gives a 95% interval of about x0.74-x1.34 and only
@@ -62,11 +66,16 @@ Decisions:
    30 tasks). Correctness at 24 tasks only detects large differences,
    and the report must say so rather than claim a correctness win from a
    small one.
-5. **Decision rule (fixed before results):** baseline is native +
-   gopls MCP. defn ships only if its arm is **at least 20% cheaper**
-   (the gate), with wall-clock and correctness not meaningfully worse
-   (guardrails, see 4). Otherwise defn's MCP product
-   ends; gopls MCP becomes the recommendation; `db/` and the CLI stay.
+5. **Decision rule (fixed before results):** two paired comparisons,
+   each with the same gate: defn hook vs native (no gopls), and gopls +
+   defn hook vs gopls. defn ships for a setup only if its arm is **at
+   least 20% cheaper** than that setup's baseline (the gate), with
+   wall-clock and correctness not meaningfully worse (guardrails, see
+   4). Passing one comparison and not the other ships defn only for that
+   setup, and the docs say so. Failing both ends defn's MCP/hook
+   product: gopls MCP (or plain native) becomes the recommendation;
+   `db/` and the CLI stay. The two comparisons are reported separately,
+   never pooled.
 
 ### 0.1 The library track: defn as Go-code-as-data for programs (winze)
 
@@ -361,7 +370,7 @@ the CLI.
 | gopls MCP (Go team) subsumes `go_refs` | Differentiate on test selection, persistent cross-session index, and multi-package refactors; if gopls covers those too, that is a Lose signal, not a reason to keep going. |
 | Hook latency on large repos | Warm serve over HTTP; hard 300ms budget, skip silently on timeout. |
 | Removing ops breaks existing users' habits | One-release legacy flag; tell stope/winze via dispatch with the migration note. |
-| Real users decline gopls (2026-12-10: stope declined it, since ~2 GB per session on a 14 GB host that froze sessions 121 times in 7 days; rg answers its Go-symbol lookups in under a second) | The bench's "native + gopls" baseline may not be what memory-constrained users actually run. Add a fourth arm, native + defn hook without gopls, or report the hook arm against plain native too. defn's hook opens SQLite read-only (~28 MB RSS), so it fits where gopls doesn't. |
+| Real users decline gopls (2026-12-10: stope declined it, since ~2 GB per session on a 14 GB host that froze sessions 121 times in 7 days; rg answers its Go-symbol lookups in under a second) | Resolved (maintainer, 2026-12-10): fourth arm added, native + defn hook without gopls (decisions 4 and 5). defn's hook opens SQLite read-only (~28 MB RSS), so it fits where gopls doesn't. |
 | Bench noise hides a real effect | Three runs per task, bootstrap intervals reported, decision rule fixed before the runs. |
 
 ## 7. Decisions needed from the maintainer
