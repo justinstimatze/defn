@@ -43,6 +43,16 @@ INPUT=$(cat)
 # object is robust whether stdin holds one JSON doc or many -- the
 # current prompt is presumed to be whichever arrived last.
 PROMPT=$(echo "$INPUT" | jq -rs '(.[-1].prompt // .[-1].user_prompt // .[-1].message // empty)' 2>/dev/null)
+# Harness-generated turns (background-task completion notices, system
+# reminders) arrive through UserPromptSubmit too, but they aren't the
+# user's question: their task/tool IDs pass the starter bundle's
+# identifier-shaped-token gate and used to re-arm it on a dump of
+# unrelated defs every time a background job finished. Keep the last
+# real question instead. (internal/mcp's lastUserQuestion filters the
+# same shapes, for projects still running an older copy of this hook.)
+case "$PROMPT" in
+	"<task-notification>"*|"<system-reminder>"*|*"[SYSTEM NOTIFICATION - NOT USER INPUT]"*) PROMPT="" ;;
+esac
 [ -n "$PROMPT" ] && printf '%s' "$PROMPT" > .defn/.last-question
 
 date +%s%N > .defn/.turn-token

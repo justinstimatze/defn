@@ -511,3 +511,26 @@ func TestCheckTurnBoundary_KeepsStarterInjectedWhenQuestionUnchanged(t *testing.
 		t.Fatalf("a token bump with a genuinely new question should still reset starterInjected")
 	}
 }
+
+// TestLastUserQuestion_IgnoresHarnessNotifications: a background-task
+// notice captured by an older hook must not become "the question" the
+// starter bundle searches for.
+func TestLastUserQuestion_IgnoresHarnessNotifications(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".defn"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{projectDir: dir}
+	for _, q := range []string{
+		"<task-notification>\n<task-id>bhfw55t41</task-id>\n<tool-use-id>toolu_0133B5bpTjwChnap3CZ1LJdd</tool-use-id>",
+		"<system-reminder>\nsomething\n</system-reminder>",
+		"[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, ".defn", ".last-question"), []byte(q), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.lastUserQuestion(); got != "" {
+			t.Errorf("harness notification should read as no question, got %q", got)
+		}
+	}
+}

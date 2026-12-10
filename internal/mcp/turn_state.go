@@ -104,7 +104,11 @@ func (s *server) lastUserQuestion() string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(data))
+	q := strings.TrimSpace(string(data))
+	if isHarnessNotification(q) {
+		return ""
+	}
+	return q
 }
 
 // readShapedOps fetch information about one named/searched target at a
@@ -303,4 +307,19 @@ func writeCircuitBreakerThreshold() int {
 		}
 	}
 	return defnWriteShapedCircuitBreakerThreshold
+}
+
+// isHarnessNotification reports whether a captured prompt is a
+// harness-generated turn (a background-task completion notice, a system
+// reminder) rather than the user's question. Those reach
+// UserPromptSubmit too; their task/tool IDs (toolu_01..., bhfw55t41)
+// pass hasIdentifierShapedToken, so an older capture hook that stored
+// them re-armed the #203 starter bundle on a dump of unrelated defs
+// every time a background job finished -- observed repeatedly in a
+// single defn session, 2026-12-10. The current hook skips these itself;
+// this covers projects still running an older installed copy.
+func isHarnessNotification(q string) bool {
+	return strings.HasPrefix(q, "<task-notification>") ||
+		strings.HasPrefix(q, "<system-reminder>") ||
+		strings.Contains(q, "[SYSTEM NOTIFICATION - NOT USER INPUT]")
 }

@@ -50,7 +50,7 @@ func (s *server) maybeAppendStarterBundle(req *sdkmcp.CallToolRequest, question 
 	if body == "" {
 		return ""
 	}
-	return "\n\n---\n_[#203 starter bundle -- first orient op of this session; won't repeat.]_\n\n" + body
+	return "\n\n---\n_[#203 starter bundle -- first orient op for this question; re-fires only when your question changes.]_\n\n" + body
 }
 
 // hasIdentifierShapedToken reports whether s contains at least one token
