@@ -2697,3 +2697,43 @@ func TestSafeWriteGoFile_PreservesExistingFileMode(t *testing.T) {
 		t.Fatalf("safeWriteGoFile reset file mode to %v, want preserved 0755", got)
 	}
 }
+
+// TestEmitInPlaceDoesNotResurrectDeletedProjectFile: emitting over the
+// live project (outDir holds .defn/) must not write back a tracked
+// project file the user deleted -- it drops the row instead. A fresh
+// emit target (no .defn/) still gets every project file, so a tempdir
+// emit can still build.
+func TestEmitInPlaceDoesNotResurrectDeletedProjectFile(t *testing.T) {
+	db := testDB(t)
+	db.SetProjectFile("go.mod", "module example.com/test\n\ngo 1.25\n")
+	db.SetProjectFile("assets/hook.sh", "#!/bin/sh\n")
+	mod, _ := db.EnsureModule("example.com/test", "test", "")
+	db.UpsertDefinition(&store.Definition{
+		ModuleID: mod.ID, Name: "Foo", Kind: "function", Exported: true,
+		Body: "func Foo() {}",
+	})
+
+	fresh := t.TempDir()
+	Emit(db, fresh)
+	if _, err := os.Stat(filepath.Join(fresh, "assets/hook.sh")); err != nil {
+		t.Fatalf("a fresh emit target must still get every project file: %v", err)
+	}
+
+	live := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(live, ".defn"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(live, "go.mod"), []byte("module example.com/test\n\ngo 1.25\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	Emit(db, live)
+	if _, err := os.Stat(filepath.Join(live, "assets/hook.sh")); !os.IsNotExist(err) {
+		t.Fatalf("a project file deleted from the live tree was written back (err=%v)", err)
+	}
+	files, _ := db.ListProjectFiles()
+	for _, f := range files {
+		if f == "assets/hook.sh" {
+			t.Fatal("the deleted file's project_files row should be dropped")
+		}
+	}
+}

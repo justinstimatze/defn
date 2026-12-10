@@ -219,7 +219,22 @@ func emitWithOpts(db store.Backend, outDir string, opts Opts) ([]DefLocation, []
 	if err != nil {
 		return nil, nil, fmt.Errorf("list project files: %w", err)
 	}
+	// An outDir that already holds .defn/ is the live project being
+	// emitted in place (a fresh emit target never has one). There, a
+	// tracked project file missing from disk was deleted on purpose --
+	// writing it back resurrected it after every edit (2026-12-10: a
+	// git-rm'd go:embed asset kept reappearing). Disk wins: drop the row.
+	_, statErr := os.Stat(filepath.Join(outDir, ".defn"))
+	inPlace := statErr == nil
 	for _, pf := range projectFiles {
+		if inPlace {
+			if _, serr := os.Stat(filepath.Join(outDir, filepath.Clean(pf))); os.IsNotExist(serr) {
+				if derr := db.DeleteProjectFile(pf); derr != nil {
+					fmt.Fprintf(os.Stderr, "[emit] failed to remove project file row %q for a file deleted on disk: %v\n", pf, derr)
+				}
+				continue
+			}
+		}
 		content, err := db.GetProjectFile(pf)
 		if err != nil {
 			return nil, nil, fmt.Errorf("get project file %s: %w", pf, err)
