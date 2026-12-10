@@ -136,27 +136,22 @@ var readShapedOps = map[string]bool{
 	"impact": true, "methods": true, "expand": true,
 }
 
-// stripped reports whether feature is listed in DEFN_STRIP (a
-// comma-separated env var), read fresh on every call. #180: lets a
-// bench harness isolate exactly one feature's marginal cost/behavior
+// stripped reports whether feature is turned off: listed in DEFN_STRIP
+// (a comma-separated env var), or one of the defaultOffFeatures not
+// listed in DEFN_ENABLE. Read fresh on every call. #180: lets a bench
+// harness isolate exactly one feature's marginal cost/behavior
 // (e.g. DEFN_STRIP=related-footer) instead of reverting code for a
-// single-variable A/B, or conflating several response-enrichment
-// features shipped this session when trying to explain a bench delta.
-// Known names: starter-bundle (#203), related-footer (#202),
-// circuit-breaker (#209), dedup (#77/#209), lean-tool-desc (gap-analysis
-// 2026-09-02 item 7b -- note the inverted sense: lean-tool-desc has
-// been the DEFAULT since 2026-09-03, so stripping it reverts to the old
-// legacyToolDescription, the opposite of every other name here
-// stripping an on-by-default feature away). Deliberately NOT cached --
-// os.Getenv is cheap and a memoized read would be wrong the moment a
-// test (or a future runtime-reconfig path) changes the env mid-process.
+// single-variable A/B. Known names: starter-bundle (#203),
+// related-footer (#202), circuit-breaker (#209), dedup (#77/#209),
+// write-batch-nudge, lean-tool-desc (inverted sense: the lean
+// description is the default, stripping it restores the legacy one).
+// Deliberately NOT cached -- a memoized read would be wrong the moment
+// a test changes the env mid-process.
 func stripped(feature string) bool {
-	for _, f := range strings.Split(os.Getenv("DEFN_STRIP"), ",") {
-		if strings.TrimSpace(f) == feature {
-			return true
-		}
+	if listedIn("DEFN_STRIP", feature) {
+		return true
 	}
-	return false
+	return defaultOffFeatures[feature] && !listedIn("DEFN_ENABLE", feature)
 }
 
 // envDisabled reports whether the named env var is set to a falsy
@@ -322,4 +317,29 @@ func isHarnessNotification(q string) bool {
 	return strings.HasPrefix(q, "<task-notification>") ||
 		strings.HasPrefix(q, "<system-reminder>") ||
 		strings.Contains(q, "[SYSTEM NOTIFICATION - NOT USER INPUT]")
+}
+
+// defaultOffFeatures are response features that are OFF unless named in
+// DEFN_ENABLE (redesign 2026-12-10, plan items 0.1/0.2). Each one could
+// hand the agent something other than what it asked for: the starter
+// bundle appended a bundle grounded in .defn/.last-question, a
+// project-wide file, so one session's prompt leaked into another
+// session's (or a subagent's) answers; dedup replaced content with an
+// "already read" stub that is false after compaction or in a subagent;
+// the circuit breaker refused reads outright. A tool that sometimes
+// withholds teaches the agent to route around it.
+var defaultOffFeatures = map[string]bool{
+	"starter-bundle":  true,
+	"dedup":           true,
+	"circuit-breaker": true,
+}
+
+// listedIn reports whether feature appears in the comma-separated env var.
+func listedIn(envVar, feature string) bool {
+	for _, f := range strings.Split(os.Getenv(envVar), ",") {
+		if strings.TrimSpace(f) == feature {
+			return true
+		}
+	}
+	return false
 }
