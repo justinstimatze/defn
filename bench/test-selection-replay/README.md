@@ -48,12 +48,31 @@ The two rules fail in opposite places, so `testsel.Select` now returns the
 changed packages' tests plus graph reach (`AddPackageTests`). On both
 replays the union is the best or tied-best selector.
 
-## Open
+## 3. Did recorded agent sessions ship regressions? (`agent_regress.py`)
 
-- `agent_regress.py`: do recorded agent sessions (prometheus, etcd) ship
-  regressions, and would this selection have caught them?
-- Delivery: a per-edit note is a nudge, and defn's past nudges were followed
-  0/7 and 0/19 times. A Stop hook that runs the selection itself and blocks
-  only on failure needs no compliance; measure that, not the note.
+The literature review's kill test for a post-edit test check: if agents
+rarely break existing tests, there is nothing for the check to catch.
+Rebuilt the patches of 33 recorded native-tools sessions (15 Prometheus
+tasks x 2 recorded runs, 3 etcd tasks) by replaying their Edit/Write calls
+on the base commit. 31 changed Go code. Ran every test in every package
+depending on what they changed (median 375 tests per run), at the base
+commit, with the official fix, and with the agent's patch.
+
+Result: **0 real regressions in 31 runs.** One test failed only with an
+agent's patch (`cmd/prometheus` TestAutoReloadConfig_ValidToInvalidToValid,
+prometheus-12024) and passed 5/5 on a rerun both at base and with that
+patch: a flaky test. Neither selection would have run it anyway.
+
+Patch fidelity, checked by hand for the first 8 runs: shell-side writes
+were /tmp scratch programs or reverted experiments, except one appended
+new test (a new test can't be a regression here); edits that failed to
+replay had also failed in the original session, or wrote outside the repo.
+defn-arm sessions are not replayed (their edits went through the `code`
+tool, so only the bench box's final workdir had them).
+
+Verdict: on this corpus, capable agents do not ship test-visible
+regressions, so a post-edit "run these tests" check has nothing to catch.
+The selection rule is better than before, but it is not a reason for an
+agent to use defn.
 
 Raw results: `results-2026-12-11/`.

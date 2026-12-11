@@ -80,7 +80,11 @@ def replay(repo, edits):
         if not rel:
             failed += 1
             continue
-        path = os.path.join(repo, rel)
+        root = os.path.realpath(repo)
+        path = os.path.realpath(os.path.join(root, rel))
+        if os.path.commonpath([root, path]) != root or "/.git/" in path + "/":
+            failed += 1
+            continue
         if name == "Write":
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, "w").write(a.get("content", ""))
@@ -117,59 +121,66 @@ def changed_go(repo):
     )
 
 
+PKG_MOD = {}  # import path -> module dir (relative to the repo root)
+
+
+def module_dirs(repo):
+    """Every Go module in the repo (etcd and others keep several), skipping
+    testdata and vendor copies."""
+    out = sh(["git", "ls-files", "go.mod", "*/go.mod"], repo)
+    mods = [os.path.dirname(m) or "." for m in out.split()
+            if "testdata/" not in m and "vendor/" not in m]
+    return sorted(mods) or ["."]
+
+
 def pkg_graph(repo):
-    out = sh(
-        NICE
-        + [
-            "go",
-            "list",
-            "-e",
-            "-test",
-            "-f",
-            '{{.ImportPath}}|{{.Dir}}|{{join .Deps ","}}',
-            "./...",
-        ],
-        repo,
-    )
     dirs, rdeps = {}, {}
-    for line in out.splitlines():
-        ip, d, deps = line.split("|", 2)
-        if ip.endswith(".test"):
-            owner = ip[: -len(".test")]
-            for dep in deps.split(","):
-                rdeps.setdefault(dep.split(" [")[0], set()).add(owner)
-            rdeps.setdefault(owner, set()).add(owner)
-        elif " [" not in ip:
-            dirs[ip] = os.path.relpath(d, repo)
+    PKG_MOD.clear()
+    for mod in module_dirs(repo):
+        out = sh(
+            NICE + ["go", "list", "-e", "-test", "-f",
+                    '{{.ImportPath}}|{{.Dir}}|{{join .Deps ","}}', "./..."],
+            os.path.join(repo, mod), check=False,
+        )
+        for line in out.splitlines():
+            parts = line.split("|", 2)
+            if len(parts) != 3:
+                continue
+            ip, d, deps = parts
+            if ip.endswith(".test"):
+                owner = ip[: -len(".test")]
+                for dep in deps.split(","):
+                    rdeps.setdefault(dep.split(" [")[0], set()).add(owner)
+                rdeps.setdefault(owner, set()).add(owner)
+            elif " [" not in ip and d:
+                dirs[ip] = os.path.relpath(d, repo)
+                PKG_MOD[ip] = mod
     return dirs, rdeps
 
 
 def run_tests(repo, pkgs):
-    if not pkgs:
-        return {}
-    args = (
-        NICE
-        + ["go", "test", "-short", "-count=1", "-json", "-p", "3", "-timeout", "600s"]
-        + sorted(pkgs)
-    )
-    try:
-        out = subprocess.run(
-            args, cwd=repo, capture_output=True, text=True, timeout=3600
-        ).stdout
-    except subprocess.TimeoutExpired as e:
-        out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+    """Run pkgs' tests, one `go test` per module (a package can only be
+    tested from inside its own module)."""
+    by_mod = {}
+    for p in pkgs:
+        if p in PKG_MOD:
+            by_mod.setdefault(PKG_MOD[p], []).append(p)
     res = {}
-    for line in out.splitlines():
+    for mod, ps in sorted(by_mod.items()):
+        args = NICE + ["go", "test", "-short", "-count=1", "-json", "-p", "1",
+                       "-timeout", "600s"] + sorted(ps)
         try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if (
-            ev.get("Action") in ("pass", "fail")
-            and ev.get("Test")
-            and "/" not in ev["Test"]
-        ):
-            res[f"{ev['Package']}|{ev['Test']}"] = ev["Action"]
+            out = subprocess.run(args, cwd=os.path.join(repo, mod), capture_output=True,
+                                 text=True, timeout=3600).stdout
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        for line in out.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("Action") in ("pass", "fail") and ev.get("Test") and "/" not in ev["Test"]:
+                res[f"{ev['Package']}|{ev['Test']}"] = ev["Action"]
     return res
 
 
