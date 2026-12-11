@@ -155,11 +155,11 @@ func Select(db store.Backend, projectDir string, changed map[string]map[int]bool
 		byKey := map[[2]string]store.Definition{}
 		for _, d := range known {
 			if d.Kind != "field" {
-				byKey[[2]string{d.Name, d.Receiver}] = d
+				byKey[[2]string{d.Name, bareReceiver(d.Receiver)}] = d
 			}
 		}
 		for _, k := range decls {
-			if d, ok := byKey[k]; ok {
+			if d, ok := byKey[[2]string{k[0], bareReceiver(k[1])}]; ok {
 				touched = append(touched, d)
 			}
 		}
@@ -167,6 +167,11 @@ func Select(db store.Backend, projectDir string, changed map[string]map[int]bool
 	if err := sel.AddReach(db, touched); err != nil {
 		return nil, err
 	}
+	dirs := make([]string, 0, len(files))
+	for _, rel := range files {
+		dirs = append(dirs, filepath.Dir(rel))
+	}
+	sel.AddPackageTests(projectDir, dirs)
 	return sel, nil
 }
 
@@ -328,7 +333,17 @@ func (sel *Selection) HookContext(budget int) string {
 		for _, v := range sel.ByPkg {
 			total += len(v)
 		}
-		lines = append(lines, fmt.Sprintf("[defn] %d test(s) reach the code changed so far (vs HEAD):", total))
+		other := 0
+		for dir, v := range sel.ByPkg {
+			if !sel.Local[dir] {
+				other += len(v)
+			}
+		}
+		if other > 0 {
+			lines = append(lines, fmt.Sprintf("[defn] tests to run for the changes so far (vs HEAD): the changed packages, plus %d test(s) in other packages that reach the change through callers:", other))
+		} else {
+			lines = append(lines, fmt.Sprintf("[defn] tests to run for the changes so far (vs HEAD), %d in the changed package(s):", total))
+		}
 		for _, c := range sel.Commands(12) {
 			if len(c) > 160 {
 				c = c[:strings.Index(c, " -run ")] + fmt.Sprintf("   # %d tests", strings.Count(c, "|")+1)
@@ -364,6 +379,10 @@ type Selection struct {
 	Touched  []store.Definition
 	ByPkg    map[string][]string
 	Dispatch []store.Definition
+	// Local marks package directories whose whole test set was added by
+	// AddPackageTests (the changed packages), as opposed to tests found
+	// only through the reference graph.
+	Local map[string]bool
 }
 
 var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
@@ -381,4 +400,62 @@ var safePkgDir = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+$`)
 func SafePkgDir(dir string) bool {
 	dir = filepath.ToSlash(dir)
 	return safePkgDir.MatchString(dir) && !strings.HasPrefix(dir, "-")
+}
+
+// bareReceiver normalizes a receiver ("*server", "List[T]") to its
+// bare type name, applied to both the stored and the parsed side of the
+// changed-line lookup so pointer and generic receivers match however
+// either side spells them.
+func bareReceiver(recv string) string {
+	recv = strings.TrimLeft(recv, "*")
+	if i := strings.IndexByte(recv, '['); i >= 0 {
+		recv = recv[:i]
+	}
+	return recv
+}
+
+// AddPackageTests folds in every runnable top-level test of each package
+// directory (relative to projectDir), read from the *_test.go files on
+// disk so tests written since the last index count too. Graph reach
+// alone misses brand-new code (nothing in the index calls it yet) --
+// the common case in real bug fixes -- while running the changed
+// package alone misses breaks that travel through callers in other
+// packages. Measured 2026-12-11 (bench/test-selection-replay): package
+// tests plus graph reach found every needed test on 24/24 real fixes
+// and every failing test on 47/48 injected cross-package breaks;
+// either half alone did markedly worse.
+func (sel *Selection) AddPackageTests(projectDir string, dirs []string) {
+	if sel.Local == nil {
+		sel.Local = map[string]bool{}
+	}
+	for _, dir := range dirs {
+		if sel.Local[dir] {
+			continue
+		}
+		sel.Local[dir] = true
+		matches, _ := filepath.Glob(filepath.Join(projectDir, dir, "*_test.go"))
+		have := map[string]bool{}
+		for _, n := range sel.ByPkg[dir] {
+			have[n] = true
+		}
+		fset := token.NewFileSet()
+		for _, m := range matches {
+			f, err := parser.ParseFile(fset, m, nil, parser.SkipObjectResolution)
+			if err != nil {
+				continue
+			}
+			for _, decl := range f.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if !ok || fd.Recv != nil || !IsRunnableTestName(fd.Name.Name) || have[fd.Name.Name] {
+					continue
+				}
+				have[fd.Name.Name] = true
+				sel.ByPkg[dir] = append(sel.ByPkg[dir], fd.Name.Name)
+			}
+		}
+		sort.Strings(sel.ByPkg[dir])
+		if len(sel.ByPkg[dir]) == 0 {
+			delete(sel.ByPkg, dir)
+		}
+	}
 }
