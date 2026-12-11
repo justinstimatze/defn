@@ -271,6 +271,16 @@ behavior change, cut them back before going further.
 
 ### Phase 2: Small surface (weeks 3-4)
 
+**Shipped 2026-12-10 (`687c4fb`):** the default surface is two tools,
+`impact(name, format?)` and `tests(name? | changed?, run?)`, 999 bytes
+on the wire against 6,296 for the legacy `code` tool. `go_refs`,
+`go_rename` and search are left to gopls and native tools. `go_move` is
+not built (today's `move` refuses defs with outside callers). `apply`
+stays legacy-only (maintainer decision: native Edit covers multi-edit
+changes, and `tests run:true` gives the post-edit check); the bench will
+not measure it. `DEFN_LEGACY_TOOL=1` restores the `code` tool for one
+release.
+
 Goal: the remaining on-demand tools are few, obvious, typed, and each
 beats grep + Read on the first call.
 
@@ -283,7 +293,7 @@ three or four typed, described params:
 | `go_tests(name \| changed:true, run?)` | Which tests cover X; optionally run exactly those | `test`, `test-coverage`, `untested` |
 | `go_rename(old, new)` | Graph-exact rename across packages, builds before returning | `rename`, `rename-param` |
 | `go_move(name, to_pkg)` | Move a def and fix every import site (today's `move` does NOT rewrite call sites; since 2026-12-10 it refuses a def with callers outside the target, so this needs building) | `move` |
-| `go_apply(ops)` (keep if Phase 3 shows use) | Atomic multi-def change, one build | `apply` |
+| ~~`go_apply(ops)`~~ (dropped from the default, maintainer 2026-12-10; legacy-only, untested by the bench) | Atomic multi-def change, one build | `apply` |
 
 Reading, searching text, and ordinary edits are left to native Read,
 Grep, and Edit. Everything else (`context`, `explain`, `expand`,
