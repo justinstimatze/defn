@@ -110,6 +110,11 @@ type server struct {
 	// tolerate that deferral silently -- see drainPendingResolves.
 	pendingResolveMu    sync.Mutex
 	pendingResolveFiles map[string]bool
+
+	// lean: the default small tool surface (impact, tests) is registered
+	// instead of the legacy `code` tool; responses must not point at
+	// ops the agent can't call. See registerTools.
+	lean bool
 }
 
 // Run starts the MCP server over stdio. projDir is the project root where
@@ -579,16 +584,7 @@ func newMCPServer(ctx context.Context, database store.Backend, projDir string) (
 		Version: Version,
 	}, nil)
 
-	sdkmcp.AddTool(mcpServer, &sdkmcp.Tool{
-		Name: "code",
-		// Always-eager: without this, Claude Code defers this tool
-		// behind a ToolSearch round-trip on every fresh session --
-		// a real, measured token/latency tax confirmed via mutation
-		// bench transcripts. See code.claude.com/docs/en/mcp.md's
-		// tool-search section for the _meta contract.
-		Meta:        sdkmcp.Meta{"anthropic/alwaysLoad": true},
-		Description: toolDescription(),
-	}, s.handleCode)
+	s.registerTools(mcpServer)
 
 	return s, mcpServer
 }
@@ -991,6 +987,9 @@ func (s *server) notFoundResult(name string) (*sdkmcp.CallToolResult, any, error
 	if len(cands) > len(seen) {
 		suffix = fmt.Sprintf(" (+%d more — refine with op:\"search\" pattern:%q)",
 			len(cands)-len(seen), "%"+name+"%")
+		if s.lean {
+			suffix = fmt.Sprintf(" (+%d more; qualify as Type.Method or use a more specific name)", len(cands)-len(seen))
+		}
 	}
 	full := fmt.Sprintf("%s. Did you mean: %s%s",
 		msg, strings.Join(seen, ", "), suffix)
@@ -1962,7 +1961,7 @@ func (s *server) handleImpact(_ context.Context, _ *sdkmcp.CallToolRequest, args
 			len(prodCallers)))
 	}
 	sb.WriteString(fmt.Sprintf("Direct callers: %d (%d production, %d test)\n", len(impact.DirectCallers), len(prodCallers)+queryHiddenProd, len(testCallers)+queryHiddenTest))
-	if len(prodCallers) > 0 {
+	if len(prodCallers) > 0 && !s.lean {
 		// #241: a caller-count fact was already visible here in a real
 		// trajectory that still edited a signature-changing def alone --
 		// the existing WARNING above is framed around test-coverage risk,
@@ -2008,7 +2007,7 @@ func (s *server) handleImpact(_ context.Context, _ *sdkmcp.CallToolRequest, args
 	// its own coverage. Cheap "you may be looking at the wrong def" signal.
 	if names := testNames(impact.Tests, impactTestNameCap); len(names) > 0 {
 		sb.WriteString(fmt.Sprintf("  Names: %s\n", strings.Join(names, ", ")))
-		if !anyTestNameMentions(impact.Tests, impact.Definition.Name) {
+		if !anyTestNameMentions(impact.Tests, impact.Definition.Name) && !s.lean {
 			sb.WriteString("  Note: no covering test name mentions this def by name — coverage is indirect. If you fix it, prefer running one of the above tests to verify (op:test test:\"<TestX>\").\n")
 		}
 	}
@@ -7285,6 +7284,9 @@ func (s *server) handleTest(ctx context.Context, req *sdkmcp.CallToolRequest, ar
 			// just run it instead of only describing how to.
 			r, o, e := s.handleTestByName(ctx, req, args.Name, args.Module, args.File)
 			note := fmt.Sprintf("[%s is itself a test function, not something other tests cover -- ran it directly via test:%q instead of just describing how to; pass test:%q next time to skip this note.]\n\n", args.Name, args.Name, args.Name)
+			if s.lean {
+				note = fmt.Sprintf("[%s is itself a test function; ran it directly.]\n\n", args.Name)
+			}
 			return prependNote(r, note), o, e
 		}
 		return textResult(fmt.Sprintf("No tests cover %s. Nothing to run.", args.Name)), nil, nil

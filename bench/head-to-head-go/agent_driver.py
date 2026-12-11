@@ -161,7 +161,11 @@ def _defn_version_string():
 
 
 DEFN_MCP_CONFIG = {
-    "mcpServers": {"defn": {"type": "stdio", "command": "defn", "args": ["serve"]}}
+    "mcpServers": {"defn": {"type": "stdio", "command": "defn", "args": ["serve"],
+                            # This harness measures the legacy 50-op `code` tool with its
+                            # pre-2026-12-10 defaults; pin both so old results stay comparable.
+                            "env": {"DEFN_LEGACY_TOOL": "1",
+                                    "DEFN_ENABLE": "starter-bundle,dedup,circuit-breaker"}}}
 }
 EMPTY_MCP_CONFIG = {"mcpServers": {}}
 

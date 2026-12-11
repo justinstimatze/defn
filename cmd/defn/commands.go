@@ -166,9 +166,8 @@ func defnClaudeMDSection() string {
 
 Use your normal tools (Read, Grep, Edit) for Go code; for references, rename and diagnostics use gopls (` + "`gopls mcp`" + `) if it is configured. defn adds what neither gives you:
 
-- **Which tests to run.** After you edit a ` + "`.go`" + ` file, a hook may add a note naming the tests that reach your change, as ready-to-run ` + "`go test ./pkg -run '^(TestA|TestB)$'`" + ` lines, plus any callers that reach it only through an interface. It is silent when there is nothing to add. Run ` + "`defn tests`" + ` (all changes vs HEAD) or ` + "`defn tests --for Name`" + ` any time.
-- **Blast radius.** ` + "`defn impact Name`" + ` (or the ` + "`code`" + ` MCP tool's ` + "`impact`" + ` op) lists direct, interface-dispatch and transitive callers and the tests that cover them.
-- **Atomic multi-def edits.** The ` + "`code`" + ` tool's ` + "`apply`" + ` op commits several changes as one transaction with one build, or none of them.
+- **Which tests to run.** After you edit a ` + "`.go`" + ` file, a hook may add a note naming the tests that reach your change, as ready-to-run ` + "`go test ./pkg -run '^(TestA|TestB)$'`" + ` lines, plus any callers that reach it only through an interface. It is silent when there is nothing to add. Ask any time with the ` + "`tests`" + ` MCP tool (` + "`changed:true`" + ` or ` + "`name`" + `; ` + "`run:true`" + ` runs them) or ` + "`defn tests`" + ` / ` + "`defn tests --for Name`" + `.
+- **Blast radius.** The ` + "`impact`" + ` MCP tool (or ` + "`defn impact Name`" + `) lists direct callers, including calls through interfaces, the transitive caller count, and the tests that cover them; ` + "`format:\"callsites\"`" + ` lists every use site.
 
 The index follows your edits on its own; no sync step is needed.
 <!-- defn:end -->
