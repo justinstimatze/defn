@@ -5,6 +5,11 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Release](https://img.shields.io/github/v/release/justinstimatze/defn)](https://github.com/justinstimatze/defn/releases)
 
+> **Archived (December 2026).** defn is no longer developed. Measured against
+> Claude Code's normal file tools, it never made agent sessions meaningfully
+> cheaper, and the regression check it narrowed to found nothing to catch.
+> What was learned: [docs/retrospective-2026-12.md](docs/retrospective-2026-12.md).
+
 **Your Go code lives in two places: files and a graph.** Both are complete, lossless representations of the same code — kept in sync automatically. Files work with every tool in the Go ecosystem. The graph adds structure: every function, method, type, and constant is a node; every call, reference, and interface implementation is an edge.
 
 Edit through defn or edit files directly. Either side auto-syncs to the other. Either can recover the other.

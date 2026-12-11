@@ -1,8 +1,8 @@
 # Test-selection replays (2026-12-11)
 
 Free, offline checks of defn's test selection: no model calls. They measure
-whether the tests named after a change are the right ones, not whether an
-agent runs them or whether sessions get cheaper.
+whether the tests named after a change are the right ones. Agent behavior
+and session cost are outside their scope.
 
 ## 1. Real bug fixes (`replay.py`, `summarize.py`)
 
@@ -52,16 +52,16 @@ replays the union is the best or tied-best selector.
 
 The literature review's kill test for a post-edit test check: if agents
 rarely break existing tests, there is nothing for the check to catch.
-Rebuilt the patches of 33 recorded native-tools sessions (15 Prometheus
-tasks x 2 recorded runs, 3 etcd tasks) by replaying their Edit/Write calls
-on the base commit. 31 changed Go code. Ran every test in every package
+Each of 33 recorded native-tools sessions (two runs of 15 Prometheus tasks,
+one run of 3 etcd tasks) had its patch rebuilt by replaying its Edit and
+Write calls on the base commit. 31 changed Go code. Ran every test in every package
 depending on what they changed (median 375 tests per run), at the base
 commit, with the official fix, and with the agent's patch.
 
-Result: **0 real regressions in 31 runs.** One test failed only with an
-agent's patch (`cmd/prometheus` TestAutoReloadConfig_ValidToInvalidToValid,
-prometheus-12024) and passed 5/5 on a rerun both at base and with that
-patch: a flaky test. Neither selection would have run it anyway.
+Result: **0 real regressions in 31 runs.** The single failure,
+`cmd/prometheus` TestAutoReloadConfig_ValidToInvalidToValid on
+prometheus-12024, appeared only with an agent's patch. Rerun five times at
+base and five times with the patch, it passed every time, so it is flaky. Neither selection would have run it anyway.
 
 Patch fidelity, checked by hand for the first 8 runs: shell-side writes
 were /tmp scratch programs or reverted experiments, except one appended
