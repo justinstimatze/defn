@@ -1,3 +1,4 @@
+// Deprecated: defn is archived and no longer developed. See https://github.com/justinstimatze/defn/blob/main/docs/retrospective-2026-12.md
 module github.com/justinstimatze/defn
 
 go 1.26.2
